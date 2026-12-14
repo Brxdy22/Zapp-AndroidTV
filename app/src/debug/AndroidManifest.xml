@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: adb test aid receiver (merged into the main manifest for the debug variant). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- adb test aid (ZappTestReceiver.kt): only senders holding DUMP (adb shell) may send; no new permission -->
+        <receiver
+            android:name=".ZappTestReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.brxdy22.zapp.TEST" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
