@@ -3,6 +3,30 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
+## 1.1 (2026-12-15)
+Needs a Zapp server with the TV app update feature (1.1) for the new update path; older servers: no change.
+
+**Features**
+- Update the TV app from Zapp: when an update is asked for in Zapp Settings (or you press *Update to Zapp TV x*
+  in the TV app settings), the app downloads the new APK from your own Zapp server (https hostname only, device
+  token) and hands it to Android's installer. Android shows its usual confirm screen.
+- Waits while anything plays: the update starts only when nothing has played for 10 s.
+- The TV app settings show *x available from your Zapp server* and an update button when the server has a newer APK.
+
+**Security**
+- The download is checked before install: exact size and sha256 as the server announced, same package name,
+  higher version code (the one announced) and the same signing certificate as the installed app. Any mismatch
+  stops the update; the file is deleted.
+- Progress is reported to the server (downloading, verifying, awaiting confirm, installed, failed).
+
+**Notes and limits**
+- Android asks once to allow Zapp to install apps ("Install unknown apps"; on Fire TV: "Apps from Unknown
+  Sources" in Developer options). The app explains this and opens the right settings screen.
+- The GitHub update notice stays (opt-in) but keeps quiet when the Zapp server offers a newer APK.
+- A failed or declined automatic update of the same version is not tried again on its own for 6 hours.
+- Release assets: `zapp-tv-1.1.apk`, `zapp-tv-1.1.apk.sha256` and `zapp-tv-1.1.json` (version info, so a Zapp
+  server can fetch the APK from GitHub on its own).
+
 ## 1.0 (2026-12-14)
 First public release. Needs Zapp server 1.0 (`brxdy22/zapp:1.0`).
 Same app as 1.0-rc1, tested on Android TV and Fire TV.

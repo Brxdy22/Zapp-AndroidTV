@@ -13,8 +13,8 @@ android {
         applicationId = "com.brxdy22.zapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 30
-        versionName = "1.0"
+        versionCode = 31
+        versionName = "1.1"
         val url = (project.findProperty("zappUrl") as String?) ?: "http://zapp.example.invalid"
         buildConfigField("String", "ZAPP_URL", "\"$url\"")
         // Opt-in "update available" notice (off by default): GitHub owner/repo whose latest release is checked

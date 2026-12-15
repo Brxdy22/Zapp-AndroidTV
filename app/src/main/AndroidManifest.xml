@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 1.1 in-app update from the paired Zapp server (PackageInstaller session; Android asks the user to confirm) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- 0.4.0 external player hand-off: see which apps play video links (Android 11+ package visibility) -->
@@ -45,6 +48,18 @@
                 <data android:scheme="zapp" android:host="live" />
             </intent-filter>
         </activity>
+        <!-- 1.1 self-update: installer session result (our own PendingIntent only) -->
+        <receiver
+            android:name=".InstallReceiver"
+            android:exported="false" />
+        <!-- 1.1 self-update: report "installed" right after the update (system broadcast to this app only) -->
+        <receiver
+            android:name=".UpdatedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- launcher row art (read-only cached posters / logos, no token) -->
         <provider
             android:name=".ArtProvider"

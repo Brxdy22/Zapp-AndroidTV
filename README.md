@@ -3,7 +3,7 @@
 The Android TV and Fire TV app for **Zapp**, the self-hosted IPTV player for Dispatcharr.
 Server repo: [Zapp server](https://github.com/Brxdy22/zapp).
 
-Version 1.0. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Version 1.1 (latest release: 1.1). Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
@@ -48,9 +48,10 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.0.apk` from the [1.0 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.0) of this repo
+Get `zapp-tv-1.1.apk` from the [1.1 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.1) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
-(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)).
+(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); the in-app update
+from Zapp needs Zapp server 1.1.
 
 ### With adb (any Android TV or Fire TV)
 
@@ -91,6 +92,11 @@ app signs the TV out and asks for a new pairing.
 - The APK must be signed with the same key as the installed one. If not, Android refuses the update: uninstall,
   install the new APK and pair again.
 - Go back to an older version with `adb install -r -d zapp-tv-<older>.apk`.
+- **From your Zapp server (1.1+):** ask for the update in Zapp Settings, or open the TV app settings and press
+  *Update to Zapp TV x* when it shows. The app downloads the APK from your Zapp server (https hostname only),
+  checks size, sha256, package name, version and signing certificate, and waits until nothing plays. Android
+  shows its install confirm screen. The first time, Android asks you to allow Zapp to install apps; the app
+  opens that settings screen for you (Fire TV: *Apps from Unknown Sources* in Developer options).
 - Optional update notice: in the TV app settings, tick *Tell me when a newer TV app is on GitHub*. The app then
   checks this repo's latest release at most once a day and shows a short notice. It never downloads or installs
   anything. Off by default.
@@ -180,6 +186,20 @@ Release APKs are signed with APK Signature Scheme v2 + v3 (no v1). The key never
 Keep an off-machine backup of the keystore and its passwords. An APK signed with another key cannot update an
 installed one (uninstall, reinstall, pair again). Never commit the keystore, `keystore.properties` or passwords.
 
+### Release assets
+
+Each GitHub release (tag `v<version>`, not a pre-release) carries three assets. The Zapp server can fetch the APK
+from them on its own (Zapp Settings > TV app), so keep the names exact:
+
+- `zapp-tv-<version>.apk`: the signed release APK.
+- `zapp-tv-<version>.apk.sha256`: one `sha256sum` line (`<hex>  zapp-tv-<version>.apk`).
+- `zapp-tv-<version>.json`: `{"versionName": "<version>", "versionCode": <code>}`.
+
+The release notes end with a `versionCode: <code>` line as a fallback. Make the two small files with:
+
+    cd dist && sha256sum zapp-tv-1.1.apk > zapp-tv-1.1.apk.sha256
+    printf '{"versionName": "%s", "versionCode": %s}\n' 1.1 31 > zapp-tv-1.1.json
+
 ## Troubleshooting
 
 - **Plays with the web player, or no home rows.** The server address is http, an IP address or `localhost`. Use
@@ -210,3 +230,6 @@ installed one (uninstall, reinstall, pair again). Never commit the keystore, `ke
   a server change clears them.
 - The WebView stays on your Zapp server's origin. Other web links open outside the app; anything else is blocked.
 - WebView debugging is on in debug builds only. Backups are off (`allowBackup=false`).
+- In-app update (1.1+): `REQUEST_INSTALL_PACKAGES` is used only to install a newer Zapp TV APK from your own Zapp
+  server, after the size, sha256, package name, version and signing-certificate checks. It never installs other
+  apps and never acts while something plays.

@@ -15,14 +15,20 @@ object Api {
 
     class Res(val status: Int, val body: String, val retryAfter: Int = 0)
 
-    private fun call(method: String, url: String, token: String? = null): Res {
+    private fun call(method: String, url: String, token: String? = null, json: String? = null): Res {
         val c = URL(url).openConnection() as HttpURLConnection
         try {
             c.requestMethod = method
             c.connectTimeout = 8000; c.readTimeout = 8000
             c.setRequestProperty("X-Zapp-App", Nav.appHeader(BuildConfig.VERSION_NAME))
             if (token != null) c.setRequestProperty("Authorization", "Bearer $token")
-            if (method == "POST") { c.doOutput = true; c.outputStream.close() }
+            if (method == "POST") {
+                c.doOutput = true
+                if (json != null) {
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                } else c.outputStream.close()
+            }
             val st = c.responseCode
             val s = (if (st < 400) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
             return Res(st, s, c.getHeaderField("Retry-After")?.toIntOrNull() ?: 0)
@@ -50,10 +56,16 @@ object Api {
     }
 
     /** true = token valid, false = revoked/unknown (401), exception = network trouble (keep the token). */
-    fun valid(base: String, token: String): Boolean {
-        val r = call("GET", "$base/api/device/me", token)
-        return r.status != 401
-    }
+    fun valid(base: String, token: String): Boolean = me(base, token).status != 401
+
+    /** GET /api/device/me (1.1: the body may carry app_update). */
+    fun me(base: String, token: String): Res = call("GET", "$base/api/device/me", token)
+
+    /** 1.1 self-update: GET app-update (204 = none). */
+    fun appUpdate(base: String, token: String): Res = call("GET", base + SelfUpdateCore.CHECK_PATH, token)
+
+    /** 1.1 self-update: status report (best effort; the caller ignores failures). */
+    fun appUpdateStatus(base: String, token: String, json: String): Res = call("POST", base + SelfUpdateCore.STATUS_PATH, token, json)
 
     class RateLimited(val wait: Int) : RuntimeException("rate limited")
 }
