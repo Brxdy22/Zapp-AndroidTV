@@ -1,6 +1,5 @@
 package com.brxdy22.zapp
 
-import com.brxdy22.zapp.SelfUpdateCore.Approval as A
 import com.brxdy22.zapp.SelfUpdateCore.Check
 import com.brxdy22.zapp.SelfUpdateCore.Gate
 import org.json.JSONObject
@@ -21,8 +20,8 @@ class SelfUpdateCoreTest {
     private fun json(code: Int = 32, requested: Boolean = false, s: String = sha, size: Long = 1000, url: String? = "/api/device/app-apk") =
         JSONObject().put("version", "1.1.1").put("code", code).put("sha256", s).put("size", size).put("requested", requested)
             .apply { if (url != null) put("url", url) }
-    private fun offer(code: Int = 32, requested: Boolean = false, s: String = sha, size: Long = 1000) =
-        SelfUpdateCore.offer(json(code, requested, s, size))!!
+    private fun offer(code: Int = 32, requested: Boolean = false, s: String = sha, size: Long = 1000, approved: Boolean? = null) =
+        SelfUpdateCore.offer(json(code, requested, s, size).apply { if (approved != null) put("approved", approved) })!!
 
     @Test fun parseCheck() {
         assertNull(SelfUpdateCore.parseCheck(204, ""))
@@ -63,21 +62,25 @@ class SelfUpdateCoreTest {
         assertTrue(Nav.newer("1.1.1", "1.1")); assertTrue(Nav.newer("1.1", "1.0")); assertFalse(Nav.newer("1.1", "1.1.1"))
     }
 
-    @Test fun gateRequestedAndIdle() {
-        assertEquals(Gate.NONE, SelfUpdateCore.gate(offer(code = 31, requested = true), 31, manual = true, idle = true))
-        assertEquals(Gate.NONE, SelfUpdateCore.gate(null, 31, manual = true, idle = true))
-        assertEquals(Gate.NOTICE, SelfUpdateCore.gate(offer(), 31, manual = false, idle = true))    // not asked: notice only
-        assertEquals(Gate.GO, SelfUpdateCore.gate(offer(requested = true), 31, manual = false, idle = true))
-        assertEquals(Gate.WAIT, SelfUpdateCore.gate(offer(requested = true), 31, manual = false, idle = false)) // plays: wait
-        assertEquals(Gate.GO, SelfUpdateCore.gate(offer(), 31, manual = true, idle = true))
-        assertEquals(Gate.WAIT, SelfUpdateCore.gate(offer(), 31, manual = true, idle = false))      // manual waits too
+    @Test fun gateRequestedApprovedAndIdle() {
+        fun g(o: SelfUpdateCore.Offer?, idle: Boolean = true) = SelfUpdateCore.gate(o, 31, idle)
+        assertEquals(Gate.NONE, g(offer(code = 31, requested = true, approved = true)))   // not newer
+        assertEquals(Gate.NONE, g(null))
+        assertEquals(Gate.NONE, g(offer(approved = true)))                       // 1.3: not requested = nothing at all
+        assertEquals(Gate.NONE, g(offer()))
+        assertEquals(Gate.AWAIT, g(offer(requested = true, approved = false)))  // requested, not approved: no download
+        assertEquals(Gate.AWAIT, g(offer(requested = true)))                    // approved absent = not approved
+        assertEquals(Gate.AWAIT, g(offer(requested = true, approved = false), idle = false))
+        assertEquals(Gate.GO, g(offer(requested = true, approved = true)))
+        assertEquals(Gate.WAIT, g(offer(requested = true, approved = true), idle = false)) // plays: wait
     }
 
-    @Test fun gateBackoffOnlyStopsAutomatic() {
+    @Test fun gateBackoffPauses() {
         val now = 1_000_000L
-        assertEquals(Gate.NOTICE, SelfUpdateCore.gate(offer(requested = true), 31, false, true, backoffUntil = now + 1, now = now))
-        assertEquals(Gate.GO, SelfUpdateCore.gate(offer(requested = true), 31, false, true, backoffUntil = now, now = now))
-        assertEquals(Gate.GO, SelfUpdateCore.gate(offer(requested = true), 31, true, true, backoffUntil = now + 1, now = now))
+        val o = offer(requested = true, approved = true)
+        assertEquals(Gate.PAUSED, SelfUpdateCore.gate(o, 31, true, backoffUntil = now + 1, now = now))
+        assertEquals(Gate.GO, SelfUpdateCore.gate(o, 31, true, backoffUntil = now, now = now))
+        assertEquals(Gate.NONE, SelfUpdateCore.gate(offer(approved = true), 31, true, backoffUntil = now + 1, now = now))
     }
 
     @Test fun statusPayload() {
@@ -208,36 +211,19 @@ class SelfUpdateCoreTest {
         assertEquals(0, SelfUpdateCore.offer(json().put("run", -2))!!.run)
     }
 
-    @Test fun approvalGate() {
-        fun o(a: Any?) = SelfUpdateCore.offer(json(requested = true).apply { if (a != null) put("approved", a) })!!
-        assertFalse(SelfUpdateCore.mustAwait(o(null), local = false))   // field absent: 1.1, no wait
-        assertFalse(SelfUpdateCore.mustAwait(o(true), local = false))   // approved (setting off): at once
-        assertTrue(SelfUpdateCore.mustAwait(o(false), local = false))   // present and false: hold
-        assertFalse(SelfUpdateCore.mustAwait(o(false), local = true))   // "Install now" / manual on the TV
-    }
-
-    private fun me(app: JSONObject?) = JSONObject().put("name", "TV").apply { if (app != null) put("app_update", app) }.toString()
-
-    @Test fun approvalPollAndCancel() {
-
-        fun ap(status: Int?, body: String?) = SelfUpdateCore.approval(status, body, 32, sha)
-        assertEquals(A.WAIT, ap(200, me(json(requested = true).put("approved", false))))
-        assertEquals(A.GO, ap(200, me(json(requested = true).put("approved", true))))
-        assertEquals(A.GO, ap(200, me(json(requested = true))))                  // field gone: go (older rules)
-        assertEquals(A.CANCELLED, ap(200, me(null)))                             // no offer any more
-        assertEquals(A.CANCELLED, ap(200, me(json(requested = false).put("approved", false)))) // request cancelled
-        assertEquals(A.CANCELLED, ap(200, me(json(code = 33, requested = true).put("approved", true)))) // other version
-        assertEquals(A.CANCELLED, ap(200, me(json(requested = true, s = "b".repeat(64)).put("approved", true)))) // other file
-        assertEquals(A.CANCELLED, ap(200, me(json(code = 0, requested = true))))  // broken offer = none
-        assertEquals(A.WAIT, ap(null, null))                                     // offline: keep waiting
-        assertEquals(A.WAIT, ap(503, "{}")); assertEquals(A.WAIT, ap(401, "{}"))
-        assertEquals(A.WAIT, ap(200, "<html>")); assertEquals(A.WAIT, ap(200, ""))
-        assertEquals(A.GO, SelfUpdateCore.approval(200, me(json(requested = true).put("approved", true)), 32, sha.uppercase()))
+    @Test fun webApprovedNeedsBoth() {
+        fun o(req: Boolean, a: Any?) = SelfUpdateCore.offer(json(requested = req).apply { if (a != null) put("approved", a) })!!
+        assertTrue(SelfUpdateCore.webApproved(o(true, true)))
+        assertFalse(SelfUpdateCore.webApproved(o(true, false)))
+        assertFalse(SelfUpdateCore.webApproved(o(true, null)))      // older server: never on its own
+        assertFalse(SelfUpdateCore.webApproved(o(true, "yes")))     // not a JSON bool
+        assertFalse(SelfUpdateCore.webApproved(o(false, true)))     // approved but not requested
+        assertFalse(SelfUpdateCore.webApproved(null))
     }
 
     @Test fun runResetsPause() {
         val until = 5_000_000L
-        fun o(run: Int?, code: Int = 32) = SelfUpdateCore.offer(json(code = code, requested = true).apply { if (run != null) put("run", run) })!!
+        fun o(run: Int?, code: Int = 32) = SelfUpdateCore.offer(json(code = code, requested = true).put("approved", true).apply { if (run != null) put("run", run) })!!
         assertEquals(until, SelfUpdateCore.pauseFor(o(3), 32, 3, until))   // same run that failed: pause holds
         assertEquals(0L, SelfUpdateCore.pauseFor(o(4), 32, 3, until))      // Retry in Zapp: new run, pause gone
         assertEquals(until, SelfUpdateCore.pauseFor(o(2), 32, 3, until))   // older run number: still paused
@@ -245,10 +231,9 @@ class SelfUpdateCoreTest {
         assertEquals(until, SelfUpdateCore.pauseFor(o(null), 32, 0, until)) // older server (no run): 1.1 pause
         // gate with the result: requested, idle, now inside the pause
         val now = until - 1
-        assertEquals(Gate.NOTICE, SelfUpdateCore.gate(o(3), 31, false, true, SelfUpdateCore.pauseFor(o(3), 32, 3, until), now))
-        assertEquals(Gate.GO, SelfUpdateCore.gate(o(4), 31, false, true, SelfUpdateCore.pauseFor(o(4), 32, 3, until), now))
-        assertEquals(Gate.GO, SelfUpdateCore.gate(o(3), 31, true, true, SelfUpdateCore.pauseFor(o(3), 32, 3, until), now)) // button
-        assertEquals(Gate.WAIT, SelfUpdateCore.gate(o(4), 31, false, false, 0L, now))  // new run but playing: wait
+        assertEquals(Gate.PAUSED, SelfUpdateCore.gate(o(3), 31, true, SelfUpdateCore.pauseFor(o(3), 32, 3, until), now))
+        assertEquals(Gate.GO, SelfUpdateCore.gate(o(4), 31, true, SelfUpdateCore.pauseFor(o(4), 32, 3, until), now))
+        assertEquals(Gate.WAIT, SelfUpdateCore.gate(o(4), 31, false, 0L, now))  // new run but playing: wait
     }
 
     @Test fun keepAwakeIdle() {

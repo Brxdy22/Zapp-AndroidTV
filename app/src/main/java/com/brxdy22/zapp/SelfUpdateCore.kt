@@ -9,27 +9,33 @@ import java.security.MessageDigest
  * 1.1 in-app update from the paired Zapp server: pure rules (no Android types, unit-tested on the JVM).
  * Server contract: GET /api/device/app-update (204 = none, else offer JSON), GET /api/device/app-apk (APK, Range),
  * POST /api/device/app-update/status {state, detail?, pct?}; /api/device/me may carry app_update (no url).
- * 1.1.1: the offer may carry approved (bool: false = hold the verified APK until Zapp or the TV user says go) and run
- * (int, +1 per Update / Retry in Zapp: a new run lifts the failure pause). Both absent = older server, 1.1 rules.
+ * 1.1.1: the offer may carry approved (bool) and run (int, +1 per Update / Retry in Zapp: a new run lifts the failure
+ * pause). 1.3: web-only trigger. The TV starts an update only when Zapp says requested AND approved == true for this
+ * device (approved absent = not approved). No TV-side Update button, no "Install now", no periodic background check,
+ * no notification. The TV installs its own package (OWN_PKG) and nothing else.
  */
 object SelfUpdateCore {
     const val CHECK_PATH = "/api/device/app-update"
     const val APK_PATH = "/api/device/app-apk"
     const val STATUS_PATH = "/api/device/app-update/status"
     const val MAX_SIZE = 200L * 1024 * 1024
-    /** Background check at most this often while the app runs (also on start / resume, with RESUME_GAP). */
-    const val EVERY = 3 * 3600_000L
+    /** 1.3: the only package this app ever installs (itself). Anything else is refused. */
+    const val OWN_PKG = "com.brxdy22.zapp"
+    /** GET app-update on app start / resume at most this often (the 5-min /me token check sees requests in between). */
     const val RESUME_GAP = 10 * 60_000L
-    /** After a failed or declined automatic attempt, the same version is not tried again on its own before this. */
+    /** After a failed or declined attempt, the same version is not tried again on its own before this. */
     const val BACKOFF = 6 * 3600_000L
     val STATES = setOf("downloading", "verifying", "awaiting-approval", "awaiting-confirm", "installing", "installed", "failed", "waiting")
-    /** While a verified APK waits for approval: GET /me this often (only then, only while the app is in front). */
+    /** 1.3: while Zapp has requested an update that is not approved yet: GET /me this often, only while the app is in
+     *  front (the server's awaiting-approval heartbeat). Nothing is downloaded before the approval. */
     const val APPROVAL_POLL = 5_000L
     /** Download pct report: at least this many % apart, or this long since the last one. */
     const val PCT_STEP = 5
     const val PCT_EVERY = 2_000L
     /** A status POST that failed (network, 429, 5xx) is sent once more after this. */
     const val STATUS_RETRY = 1_500L
+    /** Detail the server maps to its "permission" state (not final). */
+    const val PERM_DETAIL = "install permission needed"
 
     /** approved: null = field absent (older server, no approval step), true / false as sent. run: 0 = absent. */
     class Offer(val version: String, val code: Int, val sha256: String, val size: Long, val url: String, val requested: Boolean,
@@ -70,17 +76,20 @@ object SelfUpdateCore {
     /** Version codes decide (the Android rule for updates); versionName is for display only. */
     fun newer(o: Offer?, curCode: Int): Boolean = o != null && o.code > curCode
 
-    enum class Gate { NONE, NOTICE, WAIT, GO }
+    /** 1.3: Zapp asked for this update AND approved it for this device. Approved absent (older server) = no. */
+    fun webApproved(o: Offer?): Boolean = o != null && o.requested && o.approved == true
+
+    enum class Gate { NONE, PAUSED, AWAIT, WAIT, GO }
 
     /**
-     * What to do with an offer now. NONE = nothing newer. NOTICE = show "Update available" in settings only (not
-     * asked from the server, no manual tap, or a recent automatic failure). WAIT = asked but something plays: do
-     * nothing and look again when idle. GO = download and install.
+     * 1.3 what to do with an offer now. NONE = nothing newer, or not requested in Zapp (no TV-side notice, no button).
+     * PAUSED = a failure pause for this version + run. AWAIT = requested but not approved yet: report awaiting-approval,
+     * download nothing. WAIT = requested + approved but something plays: look again when idle. GO = download + install.
      */
-    fun gate(o: Offer?, curCode: Int, manual: Boolean, idle: Boolean, backoffUntil: Long = 0L, now: Long = 0L): Gate {
-        if (!newer(o, curCode)) return Gate.NONE
-        val asked = manual || (o!!.requested && now >= backoffUntil)
-        if (!asked) return Gate.NOTICE
+    fun gate(o: Offer?, curCode: Int, idle: Boolean, backoffUntil: Long = 0L, now: Long = 0L): Gate {
+        if (!newer(o, curCode) || !o!!.requested) return Gate.NONE
+        if (now < backoffUntil) return Gate.PAUSED
+        if (!webApproved(o)) return Gate.AWAIT
         return if (idle) Gate.GO else Gate.WAIT
     }
 
@@ -140,13 +149,19 @@ object SelfUpdateCore {
     fun checkArchive(pkg: String?, code: Long, certs: Set<String>?, ownPkg: String, ownCode: Int, ownCerts: Set<String>,
                      offeredCode: Int): Check = when {
         pkg == null -> Check.UNREADABLE
-        pkg != ownPkg -> Check.WRONG_PACKAGE
+        !ownOnly(pkg, ownPkg) -> Check.WRONG_PACKAGE
         code <= ownCode -> Check.NOT_NEWER
         code != offeredCode.toLong() -> Check.NOT_OFFERED
         certs.isNullOrEmpty() || ownCerts.isEmpty() -> Check.UNREADABLE
         certs != ownCerts -> Check.WRONG_CERT
         else -> Check.OK
     }
+
+    /** 1.3: install target guard: the APK's package, this app's package and OWN_PKG must all be the same. */
+    fun ownOnly(pkg: String?, appPkg: String?): Boolean = pkg == OWN_PKG && appPkg == OWN_PKG
+
+    /** 1.3: an installer result / confirm for another package (or a mismatching session) is ignored. null = not given. */
+    fun resultPkgOk(extraPkg: String?, appPkg: String?): Boolean = appPkg == OWN_PKG && (extraPkg == null || extraPkg == OWN_PKG)
 
     fun certSet(certs: List<ByteArray>?): Set<String>? {
         if (certs.isNullOrEmpty()) return null
@@ -173,27 +188,6 @@ object SelfUpdateCore {
 
     /** Send a failed status POST once more? code null = network error. 4xx (older server, bad state) = no. */
     fun retryStatus(code: Int?): Boolean = code == null || code == 429 || code >= 500
-
-    /**
-     * After download + checks: hold for approval? Only when the server sent approved = false and the TV user did not
-     * ask for it here (manual / "Install now"). Field absent (older server) or true = go on as in 1.1.
-     */
-    fun mustAwait(o: Offer, local: Boolean): Boolean = !local && o.approved == false
-
-    enum class Approval { GO, WAIT, CANCELLED }
-
-    /**
-     * One /me answer while a verified APK (code, sha256) waits for approval. status null / not 200 / bad JSON =
-     * WAIT (offline: keep waiting, a local OK still works). No app_update, not requested any more, or another
-     * version / file = CANCELLED (drop the file). approved true or absent = GO.
-     */
-    fun approval(status: Int?, body: String?, code: Int, sha256: String): Approval {
-        if (status != 200 || body.isNullOrBlank()) return Approval.WAIT
-        val j = try { JSONObject(body) } catch (e: Exception) { return Approval.WAIT }
-        val o = offer(j.optJSONObject("app_update")) ?: return Approval.CANCELLED
-        if (o.code != code || !o.sha256.equals(sha256, ignoreCase = true) || !o.requested) return Approval.CANCELLED
-        return if (o.approved == false) Approval.WAIT else Approval.GO
-    }
 
     /**
      * The failure pause that applies to this offer (0 = none). It holds only for the version that failed and only
@@ -236,86 +230,44 @@ object SelfUpdateCore {
     /** Send the "installed" status after the check-in: only when our own installer left a marker for this build. */
     fun installedReport(pendingCode: Int, curCode: Int): Boolean = installedNow(pendingCode, curCode)
 
-    // ---- 1.2 background update (WorkManager, the app need not be open) ----
+    // ---- 1.3 web-requested update while the app is not in front (no polling) ----
 
-    /** Periodic job (WorkManager minimum), network connected. Without an offer it is one GET /me and nothing more. */
-    const val BG_EVERY_MIN = 15L
-    /** Short one-time follow-up while waiting for approval or for an idle moment (no worker held open). */
-    const val FOLLOW_UP = 90_000L
-    /** Follow-ups per wait (~1 h at FOLLOW_UP); after that only the 15-min periodic job looks again. */
-    const val FOLLOW_CAP = 40
+    /** 1.2 WorkManager names (periodic poll + follow-up). 1.3 cancels them on start, boot and package replace. */
+    val OLD_WORK = listOf("selfupdate", "selfupdate-next")
+    /** 1.3 one-time job, enqueued only when a boot / replace check-in saw an approved request in /me. */
+    const val RUN_WORK = "selfupdate-run"
     /** A "playing" flag the activity left behind counts (not idle) this long after it was written, then it is stale. */
     const val PLAY_GRACE = 10 * 60_000L
-    /** A background commit that waits for the Android confirm screen is not committed again for this long (same run). */
-    const val CONFIRM_STALE = 24 * 3600_000L
-    const val CONFIRM_DETAIL = "confirm on the TV"
+    const val HOLD_DETAIL = "confirm opens at the next app start"
+
+    /** One-time run after a check-in: only for an approved request of a newer version outside a failure pause. */
+    fun runAfterCheckin(o: Offer?, curCode: Int, backoffUntil: Long, now: Long): Boolean =
+        gate(o, curCode, true, backoffUntil, now) == Gate.GO
 
     /**
      * Idle for a background install: the activity is not started in this process (it runs its own flow then) and no
-     * fresh "playing" flag is left (the player sets / clears it; a flag older than PLAY_GRACE, or a clock jump, is
-     * stale = idle: nothing can play without the activity, the app has no playback service).
+     * fresh "playing" flag is left (a flag older than PLAY_GRACE, or a clock jump, is stale = idle).
      */
     fun bgIdle(uiOn: Boolean, playFlag: Boolean, playAt: Long, now: Long): Boolean =
         !uiOn && !(playFlag && now >= playAt && now - playAt < PLAY_GRACE)
 
-    enum class Bg { NOOP, DEFER_UI, DROP, PAUSED, CONFIRM_WAIT, WAIT_IDLE, DOWNLOAD, AWAIT, COMMIT }
-
-    /** What the background job knows from its own prefs. held = a verified APK (code + sha256) is on disk. */
-    class BgState(val heldCode: Int = 0, val heldSha: String? = null, val heldFile: Boolean = false,
-                  val confirmCode: Int = 0, val confirmRun: Int = 0, val confirmAt: Long = 0L,
-                  val backCode: Int = 0, val backRun: Int = 0, val backUntil: Long = 0L)
-
-    /**
-     * One background pass. meStatus = HTTP status of GET /me (null = no answer), o = its app_update (or null).
-     * Order: activity started = DEFER_UI (its own flow owns the update); no answer = NOOP (keep everything); no newer
-     * requested offer = NOOP (DROP when a held file is left); failure pause for this version + run = PAUSED; a commit
-     * waiting for the confirm screen (same version, no new run, < CONFIRM_STALE) = CONFIRM_WAIT; held file: approved
-     * false = AWAIT, else idle = COMMIT, busy = WAIT_IDLE; no file: idle = DOWNLOAD, busy = WAIT_IDLE.
-     */
-    fun bgDecide(meStatus: Int?, o: Offer?, curCode: Int, uiOn: Boolean, idle: Boolean, s: BgState, now: Long): Bg {
-        if (uiOn) return Bg.DEFER_UI
-        if (meStatus != 200) return Bg.NOOP
-        if (o == null || !newer(o, curCode) || !o.requested) return if (s.heldCode > 0) Bg.DROP else Bg.NOOP
-        if (pauseFor(o, s.backCode, s.backRun, s.backUntil) > now) return Bg.PAUSED
-        if (s.confirmCode == o.code && o.run <= s.confirmRun && now >= s.confirmAt && now - s.confirmAt < CONFIRM_STALE) return Bg.CONFIRM_WAIT
-        val held = s.heldFile && s.heldCode == o.code && o.sha256.equals(s.heldSha ?: "", ignoreCase = true)
-        if (held) return when {
-            mustAwait(o, false) -> Bg.AWAIT
-            idle -> Bg.COMMIT
-            else -> Bg.WAIT_IDLE
-        }
-        return if (idle) Bg.DOWNLOAD else Bg.WAIT_IDLE
-    }
-
-    /** Follow-up one-time work for this decision after n follow-ups in the same wait: delay ms, or null = none. */
-    fun followUp(d: Bg, n: Int): Long? =
-        if ((d == Bg.AWAIT || d == Bg.WAIT_IDLE) && n in 0 until FOLLOW_CAP) FOLLOW_UP else null
-
-    /** Report a background state once per (state, version, run): the new key, or null = already sent. */
+    /** Report a state once per (state, version, run): the new key, or null = already sent. */
     fun reportKey(last: String?, state: String, code: Int, run: Int): String? {
         val k = "$state:$code:$run"
         return if (k == last) null else k
     }
 
-    enum class Confirm { START, NOTIFY, FAIL }
+    enum class Confirm { START, HOLD, FAIL }
 
     /**
-     * STATUS_PENDING_USER_ACTION: who shows Android's confirm screen. No confirm intent = FAIL. The activity is started
-     * (in front) = START (the 1.1 path). Android 9 and older (Fire OS 6/7) allow a start from the background, but only
-     * while the screen is off / in standby, so it never pops over another app in use = START; else NOTIFY (notification
-     * on the TV + launched on the next app open).
+     * STATUS_PENDING_USER_ACTION: Android's own confirm screen (cannot be skipped unless device owner). No confirm
+     * intent = FAIL. Activity started = START. Android 9 and older allow a start from the background while the screen
+     * is off = START. Else HOLD: shown at the next app open. 1.3: no notification, no extra TV prompt.
      */
     fun confirmRoute(api: Int, uiOn: Boolean, interactive: Boolean, hasIntent: Boolean): Confirm = when {
         !hasIntent -> Confirm.FAIL
         uiOn -> Confirm.START
         api < 29 && !interactive -> Confirm.START
-        else -> Confirm.NOTIFY
+        else -> Confirm.HOLD
     }
-
-    /**
-     * Full-screen intent on the confirm notification: Android 10+ only, only while the screen is on (never wakes a
-     * TV) and on Android 14+ only when the system lets this app use it (canFsi). Never asks for any permission.
-     */
-    fun fullScreenOk(api: Int, interactive: Boolean, canFsi: Boolean): Boolean =
-        api >= 29 && interactive && (api < 34 || canFsi)
 }

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build the release-signed APK in Docker. Usage: ./build.sh [-PzappUrl=http://host:port]
 # Needs the release key OUTSIDE the repo: ZAPP_KEYSTORE_PROPS=/path/to/keystore.properties
-# (default ~/.zapp-signing/keystore.properties). storeFile in it is relative to that file.
+# (default ../.zapp-signing/keystore.properties, a sibling of the repo folder). storeFile in it is
+# relative to that file.
 set -euo pipefail
 cd "$(dirname "$0")"
-PROPS="${ZAPP_KEYSTORE_PROPS:-$HOME/.zapp-signing/keystore.properties}"
+PROPS="${ZAPP_KEYSTORE_PROPS:-$(cd .. && pwd)/.zapp-signing/keystore.properties}"
 if [ ! -f "$PROPS" ]; then
   echo "Release key not found: $PROPS. Set ZAPP_KEYSTORE_PROPS (see README, Signing)." >&2
   exit 1

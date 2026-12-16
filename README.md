@@ -3,7 +3,7 @@
 The Android TV and Fire TV app for **Zapp**, the self-hosted IPTV player for Dispatcharr.
 Server repo: [Zapp server](https://github.com/Brxdy22/zapp).
 
-Version 1.2 (latest release: 1.2). Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Version 1.3. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
@@ -48,10 +48,10 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.2.apk` from the [1.2 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.2) of this repo
+Get `zapp-tv-1.3.apk` from the [1.3 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.3) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
 (see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); updates from Zapp
-(in-app and in the background) need Zapp server 1.1 or later.
+(started in the Zapp web app) need Zapp server 1.1 or later.
 
 ### With adb (any Android TV or Fire TV)
 
@@ -60,7 +60,7 @@ Get `zapp-tv-1.2.apk` from the [1.2 release](https://github.com/Brxdy22/Zapp-And
 2. From a computer on the same network:
 
        adb connect <tv-address>:5555
-       adb install -r zapp-tv-1.2.apk
+       adb install -r zapp-tv-1.3.apk
        adb shell am start -n com.brxdy22.zapp/.MainActivity --es url https://zapp.example.com
 
    Accept the debugging prompt on the TV the first time. The `url` extra is optional: the TV asks
@@ -92,36 +92,30 @@ app signs the TV out and asks for a new pairing.
 - The APK must be signed with the same key as the installed one. If not, Android refuses the update: uninstall,
   install the new APK and pair again.
 - Go back to an older version with `adb install -r -d zapp-tv-<older>.apk`.
-- **From your Zapp server (1.1+):** ask for the update in Zapp Settings, or open the TV app settings and press
-  *Update to Zapp TV x* when it shows. The app downloads the APK from your Zapp server (https hostname only),
-  checks size, sha256, package name, version and signing certificate, and waits until nothing plays. Android
-  shows its install confirm screen. The first time, Android asks you to allow Zapp to install apps; the app
-  opens that settings screen for you (Fire TV: *Apps from Unknown Sources* in Developer options).
-- **Approval (1.1.1+, with a Zapp server that sends it):** when Zapp asks for an OK before install, the TV
-  downloads and checks the APK, then waits. It goes on when you approve it in Zapp (the TV asks every 5 s
-  while it waits and the app is open) or press *Install now* on the TV (a small dialog when nothing plays, or
-  the button in the TV app settings). Cancel it in Zapp and the TV deletes the file. Right before install the
-  file is checked again (size, sha256, package, version, signing certificate). A new *Update* / *Retry* in Zapp
-  lifts the 6-hour pause after a failed try. Older servers: no approval step, same as 1.1.
-- Optional update notice: in the TV app settings, tick *Tell me when a newer TV app is on GitHub*. The app then
-  checks this repo's latest release at most once a day and shows a short notice. It never downloads or installs
-  anything. Off by default.
+- **From your Zapp server (1.3: web-only trigger):** updates are started in Zapp only (Settings > Devices, the
+  TV app schedule or the ADB helper). The TV has no update button, no *Install now*, no update notice and no
+  periodic update check of its own. It starts an update only when Zapp says it is **requested and approved** for
+  this TV; requested but not approved = the TV reports *awaiting approval* and downloads nothing. Then it downloads
+  the APK from your Zapp server (https hostname only), checks size, sha256, package name, version and signing
+  certificate, waits until nothing plays, checks the file again and installs. Progress goes to Zapp
+  (downloading, verifying, installing, installed, failed). Android's own install confirm screen still shows where
+  Android needs it (it cannot be skipped); the app adds no prompt of its own. A failed try pauses that version for
+  6 hours; a new *Update* / *Retry* in Zapp lifts it. The app installs only its own package (`com.brxdy22.zapp`),
+  never another app.
+- **When the TV sees a request:** at app start / resume, every 5 minutes while the app is open (the token check;
+  every 5 s while a request waits for approval and the app is in front), and at the check-in after the TV starts
+  or after any update. A check-in that finds an approved request runs it once in the background (a one-time job,
+  no polling). With the app closed and the TV already on, the TV does not see a new request until one of these
+  happens; for that case Zapp uses the ADB helper.
+- **Install permission:** the first time, Android must allow Zapp to install apps (*Install unknown apps* /
+  Fire TV: *Apps from Unknown Sources* in Developer options). 1.3 does not open that screen itself: Zapp shows
+  *permission* until it is allowed in the TV settings (or the ADB helper installs instead).
 - The Zapp web app shows each TV's app version in **Settings > Devices** and on the Server tab, with a hint when
   a TV app is older than the server expects. Since 1.1.2 the TV checks in on its own in the background right
   after any update (Zapp, adb, a store) and after the TV starts, so the new version shows without opening the
   app (paired TVs only; a few tries over about 2 minutes while the network comes up, no screen, no wake-up).
-- **Background update (1.2+):** the TV app does not need to be open. Every 15 minutes (Android's minimum, only
-  with network, Doze respected) a paired TV makes one call to its Zapp server. Only when Zapp asks for an update
-  does it download, check and install, with the same rules as above (approval, 6-hour pause, *Retry* lifts it).
-  While it waits for approval it looks again about every 90 s for up to an hour, then every 15 minutes. It never
-  installs while the TV app plays; when the app is open, the in-app path above runs instead.
-  - Android 12+ (for example Google TV): the install asks for no confirm where Android allows it (an app
-    updating itself); else as below.
-  - Android 10/11 (for example a Sony TV): Android's confirm screen is needed. Without the app open the TV shows
-    a silent notification (*Zapp TV x is ready*) that opens it, and the screen also opens the next time you
-    start the app. Zapp shows *awaiting confirm* ("confirm on the TV").
-  - Fire OS (Android 7/9): the confirm screen opens by itself only while the TV is in standby (never over
-    another app in use); else the notification and the next app start, as above.
+- **1.2 background update (replaced in 1.3):** 1.2 checked every 15 minutes with WorkManager and showed a confirm
+  notification. 1.3 cancels that job and removes the notification after the update.
 
 ## Launcher rows (home screen)
 
@@ -157,7 +151,6 @@ Open them with **hold Back > TV app settings**. They are stored on that TV only.
 | Setting | Choices | Notes |
 |---|---|---|
 | Zapp server address | https hostname | Changing it signs the TV out. |
-| Update notice | on / off | Off by default, see Updating. |
 | Player | **Native (recommended)** / Web | Native needs an https hostname. If Native turned itself off after 3 faults in 24 h, the note says so; choose Native again to reset. |
 | Audio passthrough (native player) | **Auto** / Off (decode) | Auto sends Dolby / DTS to the TV or soundbar; night mode and A/V delay switch to decoded sound when the TV can decode the codec. |
 | Frame-rate match (native player) | Off / **VOD only** / VOD + live | Switches the TV to the film's frame rate at the same resolution; the screen may go black for a moment. Needs the TV's own *Match content frame rate* setting not set to *Never* (Android 12+). |
@@ -198,8 +191,9 @@ Release APKs are signed with APK Signature Scheme v2 + v3 (no v1). The key never
        keyPassword=<key password>
 
    `storeFile` is relative to the properties file.
-3. Point the build at it: `ZAPP_KEYSTORE_PROPS=/path/to/keystore.properties ./build.sh` (Gradle also takes
-   `-PzappKeystoreProps=...`). `build.sh` mounts that folder read-only into the build container.
+3. Point the build at it: `ZAPP_KEYSTORE_PROPS=/path/to/keystore.properties ./build.sh`. Without it, `build.sh`
+   looks in `.zapp-signing/` next to the repo folder (outside the repo). Gradle also takes
+   `-PzappKeystoreProps=...`. `build.sh` mounts that folder read-only into the build container.
 4. A release build without the key stops with a clear error.
 5. Check an APK: `apksigner verify --verbose --print-certs dist/zapp-tv.apk`.
 
@@ -217,8 +211,8 @@ from them on its own (Zapp Settings > TV app), so keep the names exact:
 
 The release notes end with a `versionCode: <code>` line as a fallback. Make the two small files with:
 
-    cd dist && sha256sum zapp-tv-1.2.apk > zapp-tv-1.2.apk.sha256
-    printf '{"versionName": "%s", "versionCode": %s}\n' 1.2 34 > zapp-tv-1.2.json
+    cd dist && sha256sum zapp-tv-1.3.apk > zapp-tv-1.3.apk.sha256
+    printf '{"versionName": "%s", "versionCode": %s}\n' 1.3 36 > zapp-tv-1.3.json
 
 ## Troubleshooting
 
@@ -251,12 +245,11 @@ The release notes end with a `versionCode: <code>` line as a fallback. Make the 
 - The WebView stays on your Zapp server's origin. Other web links open outside the app; anything else is blocked.
 - WebView debugging is on in debug builds only. Backups are off (`allowBackup=false`).
 - In-app update (1.1+): `REQUEST_INSTALL_PACKAGES` is used only to install a newer Zapp TV APK from your own Zapp
-  server, after the size, sha256, package name, version and signing-certificate checks. It never installs other
-  apps and never acts while something plays.
+  server, after the size, sha256, package name, version and signing-certificate checks. 1.3: only when Zapp
+  requested and approved it for this TV; the session, the APK and the installer result must all be
+  `com.brxdy22.zapp`, anything else is refused. It never installs other apps and never acts while something plays.
 - Start-up check-in (1.1.2+): `RECEIVE_BOOT_COMPLETED` (already present before through the launcher-row scheduler) lets a paired TV send one GET to its own Zapp server
   after the TV starts (same call the open app makes every 5 minutes). No screen, no wake lock, no timers.
-- Background update (1.2+): a WorkManager job every 15 minutes (no alarms, no foreground service, no wake lock
-  of its own). `POST_NOTIFICATIONS` / `USE_FULL_SCREEN_INTENT` are only for the confirm notification; the app
-  never asks for them at runtime and never asks for overlay rights. The notification is silent; full screen
-  only while the screen is on (it never wakes a TV). Android 13+ with notifications off: the confirm screen
-  waits for the next app start.
+- 1.3 removed the 1.2 background poll (WorkManager every 15 minutes) and `POST_NOTIFICATIONS` /
+  `USE_FULL_SCREEN_INTENT`. The only background update work is a one-time job after a check-in that found an
+  approved request.

@@ -13,12 +13,10 @@ android {
         applicationId = "com.brxdy22.zapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 34
-        versionName = "1.2"
+        versionCode = 36
+        versionName = "1.3"
         val url = (project.findProperty("zappUrl") as String?) ?: "http://zapp.example.invalid"
         buildConfigField("String", "ZAPP_URL", "\"$url\"")
-        // Opt-in "update available" notice (off by default): GitHub owner/repo whose latest release is checked
-        buildConfigField("String", "UPDATE_REPO", "\"Brxdy22/Zapp-AndroidTV\"")
     }
     // Release key lives OUTSIDE the repo. Point ZAPP_KEYSTORE_PROPS (env) or -PzappKeystoreProps
     // at a keystore.properties with storeFile (relative to that file), storePassword, keyAlias, keyPassword.

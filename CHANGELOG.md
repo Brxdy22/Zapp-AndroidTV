@@ -3,6 +3,36 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
+## 1.3 (2026-12-16)
+Needs a Zapp server that sends `requested` and `approved` in the TV app offer (Zapp 1.1+). Older servers: the TV
+never updates itself (use adb).
+
+**Changes**
+- Web-only update trigger: updates are started in Zapp only. The TV starts one only when Zapp says it is requested
+  AND approved for this TV (approved missing = not approved). Requested but not approved: the TV reports
+  *awaiting approval* and downloads nothing until Zapp approves.
+- Removed from the TV: the *Update to Zapp TV x* button and status line in TV app settings, the *Install now*
+  dialog, the GitHub update notice (setting and daily check), the install-permission dialog, the 15-minute
+  background update job and its follow-ups, the confirm notification (`POST_NOTIFICATIONS`,
+  `USE_FULL_SCREEN_INTENT` gone). After the update 1.3 cancels the 1.2 job and deletes its notification channel.
+- The TV sees a request at app start / resume, at the 5-minute check while the app is open (every 5 s while a
+  request waits for approval and the app is in front) and at the boot / after-update check-in. A check-in that
+  finds an approved request runs it once (one-time job, no polling).
+- Own package only: the APK, the install session and the installer result must all be `com.brxdy22.zapp`.
+
+**Kept**
+- Version report (X-Zapp-App header, boot / after-update check-in), download with resume, sha256 + size +
+  package + version + signing-certificate checks (again right before install), progress reports to Zapp
+  (downloading, verifying, installing, installed, failed), never installs while something plays, 6-hour pause after
+  a failure (a new *Update* / *Retry* in Zapp lifts it), silent install where Android allows it.
+- Android's own install confirm screen where Android requires it. Without the app in front it opens at the next app
+  start (Fire OS: by itself while the TV is in standby). No other prompt.
+
+**Notes and limits**
+- With the app closed and the TV already on, a new request is seen only at the next app start or TV restart: use
+  the ADB helper for that case. Install permission is not asked for on the TV; Zapp shows *permission* until it is
+  allowed in the TV settings.
+
 ## 1.2 (2026-12-16)
 Works with any Zapp server that has the TV app update feature (same device calls and states as 1.1.1).
 
