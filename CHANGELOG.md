@@ -3,6 +3,87 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
+## 1.2 (2026-12-16)
+Works with any Zapp server that has the TV app update feature (same device calls and states as 1.1.1).
+
+**Features**
+- Background update: the TV app updates from your Zapp server without being open. A paired TV checks every
+  15 minutes (one call to the server, which also shows its version in Zapp). Only when Zapp asks for an update
+  does it download (resumes a broken download), check size, sha256, package, version and signing certificate,
+  report progress, honour the approval step and install.
+- Silent install where Android allows it (Android 12+, the app updating itself). Where Android needs its confirm
+  screen and the app is not open: Zapp shows *awaiting confirm* ("confirm on the TV"), the TV shows a silent
+  notification that opens the confirm screen, and the screen also opens at the next app start. Fire OS opens it by
+  itself only while the TV is in standby.
+
+**Improvements**
+- Approval wait without the app open: a short follow-up check about every 90 s for up to an hour, then every
+  15 minutes (no task stays running). A cancel in Zapp drops the downloaded file.
+- Never installs while the TV app plays: the player leaves a small "playing" flag; a flag older than 10 minutes
+  counts as stale. When the app is open, the in-app path runs as before.
+- A background install waiting for its confirm screen is not tried again for a day, unless Zapp sends a new
+  *Update* / *Retry*. An older unanswered install session is cleared before a new one starts.
+- No toast over other apps when a background install fails.
+
+**Notes and limits**
+- Respects Doze and standby: WorkManager only, network required, no alarms, no foreground service, no wake lock
+  of its own, no screen wake, no sound. Reports are best effort.
+- New permissions (no prompt): `POST_NOTIFICATIONS` (Android 13+: off until allowed in the TV's settings; then
+  the confirm waits for the next app start) and `USE_FULL_SCREEN_INTENT` (used only while the screen is on and
+  Android allows it).
+- Everything from 1.1.2 stays: check-in on boot and after updates, approval gate, *Install now*, 6-hour pause
+  with run reset, GitHub notice silent when Zapp offers an update.
+- `build.sh` no longer writes an extra `dist/zapp-tv.apk` copy.
+- Release assets: `zapp-tv-1.2.apk`, `zapp-tv-1.2.apk.sha256`, `zapp-tv-1.2.json`.
+
+## 1.1.2 (not released on its own, part of 1.2)
+Works with any Zapp server (the version check-in uses the same device call as before).
+
+**Fixes**
+- Zapp now sees the new TV app version right after an update, without opening the app. Before, only an update
+  through Zapp's own install path told the server, so an `adb install -r` (or any other installer) showed the
+  old version in Settings > Devices until the app was next opened.
+
+**Improvements**
+- After any update (Zapp, adb, a store) and after the TV starts up, the app checks in once in the background
+  with your paired Zapp server (https hostname only, device token). If the network is not up yet it tries a few
+  more times over about 2 minutes, then stops. An update through Zapp also sends its *installed* report then.
+- Not paired: nothing happens. No screen, no wake-up, no notification, no sound, no timers or wake locks.
+
+**Notes and limits**
+- No new permission: `RECEIVE_BOOT_COMPLETED` (normal, no prompt) was already in the app through the launcher-row
+  scheduler; it is now also declared directly for the start-up check-in.
+- A TV app that was force-stopped gets no start-up check-in until it is opened once (Android rule).
+- Release assets: `zapp-tv-1.1.2.apk`, `zapp-tv-1.1.2.apk.sha256`, `zapp-tv-1.1.2.json`.
+
+## 1.1.1 (not released on its own, part of 1.2)
+Works with any Zapp server that has the TV app update feature; the approval step and run number need a server
+that sends them (older servers: same as 1.1).
+
+**Features**
+- Approve the update from Zapp or on the TV: when Zapp asks for an OK first, the TV downloads and checks the
+  APK, reports *awaiting approval* and waits. It installs once you approve in Zapp, or when you press
+  *Install now* on the TV (small dialog when nothing plays, or the button in the TV app settings; works even
+  when the server does not answer). Android's own confirm screen still shows.
+- Cancel in Zapp drops it: the TV deletes the downloaded file and stops waiting (no failure reported). A new
+  version offered meanwhile is picked up the normal way.
+
+**Improvements**
+- Finer progress in Zapp: download percent every 5 % or every 2 s (100 % once, after the sha256 check), plus
+  *waiting* (something plays) and *installing* (right before the install starts).
+- Retry from Zapp works at once: a new Update / Retry run lifts the 6-hour pause after a failed try. The TV
+  app's own update button still ignores the pause.
+- A status report that did not get through is sent once more after a short pause.
+- A complete, checked download is used again after a quick app restart (size and sha256 must still match).
+
+**Security**
+- Right before install the file is checked again: size, sha256, package name, version code and signing
+  certificate. Any mismatch stops the update.
+
+**Notes and limits**
+- The TV asks the server about the approval every 5 s only while an update waits and the app is open.
+- Release assets: `zapp-tv-1.1.1.apk`, `zapp-tv-1.1.1.apk.sha256`, `zapp-tv-1.1.1.json`.
+
 ## 1.1 (2026-12-15)
 Needs a Zapp server with the TV app update feature (1.1) for the new update path; older servers: no change.
 

@@ -123,8 +123,14 @@ class MainActivity : Activity() {
         override fun say(msg: String) { if (!isFinishing) Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show() }
         override fun askInstallPermission(version: String) { askInstallPerm(version) }
         override fun post(r: Runnable) { ui.post(r) }
+        override fun approval(version: String?) { if (version == null) closeApprove() else if (idle()) askApprove(version) }
     }
-    private val updIdle = Runnable { if (SelfUpdate.waiting && updHost.idle()) SelfUpdate.kick(this, updHost) }
+    private var approveDlg: AlertDialog? = null
+    private val updIdle = Runnable {
+        if (!updHost.idle()) return@Runnable
+        if (SelfUpdate.promptDue) SelfUpdate.offer(this)?.let { askApprove(it.version) }
+        else if (SelfUpdate.waiting) SelfUpdate.kick(this, updHost)
+    }
     private val updTick = object : Runnable {
         override fun run() { updCheck(true); ui.postDelayed(this, SelfUpdateCore.EVERY) }
     }
@@ -301,13 +307,15 @@ class MainActivity : Activity() {
         val so = SelfUpdate.offer(this) // 1.1: a newer APK on the Zapp server wins over the GitHub notice
         val ver = TextView(this).apply {
             val nw = prefs.getString("upd_new", null)?.takeIf { so == null && Nav.newer(it, BuildConfig.VERSION_NAME) }
-            text = "Zapp TV ${BuildConfig.VERSION_NAME}" + (so?.let { "  ·  ${it.version} available from your Zapp server" }
+            text = "Zapp TV ${BuildConfig.VERSION_NAME}" + (so?.let {
+                    if (SelfUpdate.awaiting) "  ·  ${it.version} downloaded and checked, waiting for your OK"
+                    else "  ·  ${it.version} available from your Zapp server" }
                 ?: nw?.let { "  ·  $it available on GitHub" } ?: "")
             setPadding(0, pad / 2, 0, 0)
         }
         val updBtn = so?.let { o ->
             android.widget.Button(this).apply {
-                text = "Update to Zapp TV ${o.version}"
+                text = if (SelfUpdate.awaiting) "Install Zapp TV ${o.version} now" else "Update to Zapp TV ${o.version}"
                 isFocusable = true
             }
         }
@@ -413,6 +421,29 @@ class MainActivity : Activity() {
             SelfUpdate.check(app, force)
             ui.post { if (!isFinishing) SelfUpdate.kick(this, updHost) }
         }.start()
+    }
+
+    /** 1.1.1: a verified update waits for an OK: small D-pad dialog (Install now focused / Later). Zapp may still
+     *  approve or cancel meanwhile (then it closes on its own). Shown once per wait, only when idle. */
+    private fun askApprove(version: String) {
+        if (isFinishing || !SelfUpdate.awaiting || dialog?.isShowing == true) return
+        SelfUpdate.promptDue = false
+        val d = AlertDialog.Builder(this)
+            .setTitle("Zapp TV $version is ready")
+            .setMessage("The update is downloaded and checked. Install it now? Zapp TV restarts after the install.\n\n" +
+                "You can also OK it in Zapp (Settings > Devices), or later in the TV app settings.")
+            .setPositiveButton("Install now") { di, _ -> di.dismiss(); SelfUpdate.approveLocal(this, updHost) }
+            .setNegativeButton("Later") { di, _ -> di.dismiss() }
+            .setOnDismissListener { if (dialog === it) dialog = null; if (approveDlg === it) approveDlg = null }
+            .create()
+        d.setOnShowListener { d.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus() }
+        dialog = d; approveDlg = d
+        d.show()
+    }
+
+    private fun closeApprove() {
+        approveDlg?.let { if (it.isShowing) it.dismiss() }
+        approveDlg = null
     }
 
     /** Android blocks installs from this app: say why, then open the settings screen for it (D-pad: OK = open). */
@@ -540,7 +571,7 @@ class MainActivity : Activity() {
         intent?.getStringExtra("url")?.let { askUrl(it) }
         checkUpdate(false)
         val app = applicationContext
-        Thread { RowsWorker.schedule(app); SelfUpdate.reportInstalledIfPending(app) }.start()
+        Thread { RowsWorker.schedule(app); UpdateWorker.schedule(app); SelfUpdate.reportInstalledIfPending(app) }.start()
     }
 
     /** Server error screen: code 0 = unreachable / offline, -1 = TLS certificate refused, else the HTTP status. OK retries. */
@@ -808,8 +839,9 @@ class MainActivity : Activity() {
     private fun applyAwake() {
         if (keep.keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        SelfUpdate.notePlay(applicationContext, !keep.idle) // 1.2: the background update never installs while this plays
         // 1.1: a waiting self-update goes on once nothing has played for 10 s (not between two channels)
-        if (SelfUpdate.waiting) { ui.removeCallbacks(updIdle); if (keep.idle) ui.postDelayed(updIdle, 10_000L) }
+        if (SelfUpdate.waiting || SelfUpdate.promptDue) { ui.removeCallbacks(updIdle); if (keep.idle) ui.postDelayed(updIdle, 10_000L) }
     }
 
     /** VIEW intent (any video type) with title + resume extras. One player: straight in; several: a D-pad list. */
@@ -850,7 +882,7 @@ class MainActivity : Activity() {
     }
 
     private var pausedAt = 0L
-    override fun onPause() { super.onPause(); if (store.token != null) Thread { RowsWorker.soon(applicationContext) }.start(); pausedAt = System.currentTimeMillis(); resumed = false; ui.removeCallbacks(updIdle); ui.removeCallbacks(updTick); ui.removeCallbacks(backHold); backDown = false; backHeld = false; web.onPause(); pairGen++; ui.removeCallbacks(recheck) }
+    override fun onPause() { super.onPause(); if (store.token != null) Thread { RowsWorker.soon(applicationContext) }.start(); pausedAt = System.currentTimeMillis(); resumed = false; SelfUpdate.front(this, updHost, false); ui.removeCallbacks(updIdle); ui.removeCallbacks(updTick); ui.removeCallbacks(backHold); backDown = false; backHeld = false; web.onPause(); pairGen++; ui.removeCallbacks(recheck) }
     override fun onResume() {
         super.onResume(); web.onResume()
         val away = if (pausedAt > 0) System.currentTimeMillis() - pausedAt else 0L
@@ -862,12 +894,15 @@ class MainActivity : Activity() {
         // 1.1 self-update: check on start / resume (10 min gap), then every 3 h while open; back from the
         // unknown-sources screen = go on at once
         if (SelfUpdate.waitPerm) SelfUpdate.kick(this, updHost)
+        SelfUpdate.front(this, updHost, true) // 1.1.1: an update waiting for approval asks /me again now
+        if (SelfUpdate.promptDue) { ui.removeCallbacks(updIdle); ui.postDelayed(updIdle, 10_000L) }
         updCheck(false)
         ui.removeCallbacks(updTick); ui.postDelayed(updTick, SelfUpdateCore.EVERY)
         if (failed) { retry(); return } // error screen before sleep: try again on wake
         // After sleep: tell the page (live tiles restart when stale, guide reloads); the page also sees visibilitychange
         if (away > 30_000L) web.evaluateJavascript("window.dispatchEvent(new CustomEvent('zappwake',{detail:$away}))", null)
     }
-    override fun onStop() { npResume(); npKill("app"); applyAwake(); super.onStop() }
+    override fun onStart() { super.onStart(); SelfUpdate.ui(this, true) }
+    override fun onStop() { npResume(); npKill("app"); applyAwake(); SelfUpdate.notePlay(applicationContext, !keep.idle, force = true); SelfUpdate.ui(this, false); super.onStop() }
     override fun onDestroy() { if (ZappTestHook.act?.get() === this) ZappTestHook.act = null; npKill(null); pairGen++; ui.removeCallbacksAndMessages(null); root.removeAllViews(); web.destroy(); super.onDestroy() }
 }

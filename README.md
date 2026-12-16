@@ -3,7 +3,7 @@
 The Android TV and Fire TV app for **Zapp**, the self-hosted IPTV player for Dispatcharr.
 Server repo: [Zapp server](https://github.com/Brxdy22/zapp).
 
-Version 1.1 (latest release: 1.1). Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Version 1.2 (latest release: 1.2). Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
@@ -48,10 +48,10 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.1.apk` from the [1.1 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.1) of this repo
+Get `zapp-tv-1.2.apk` from the [1.2 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.2) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
-(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); the in-app update
-from Zapp needs Zapp server 1.1.
+(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); updates from Zapp
+(in-app and in the background) need Zapp server 1.1 or later.
 
 ### With adb (any Android TV or Fire TV)
 
@@ -60,7 +60,7 @@ from Zapp needs Zapp server 1.1.
 2. From a computer on the same network:
 
        adb connect <tv-address>:5555
-       adb install -r zapp-tv-1.0.apk
+       adb install -r zapp-tv-1.2.apk
        adb shell am start -n com.brxdy22.zapp/.MainActivity --es url https://zapp.example.com
 
    Accept the debugging prompt on the TV the first time. The `url` extra is optional: the TV asks
@@ -97,11 +97,31 @@ app signs the TV out and asks for a new pairing.
   checks size, sha256, package name, version and signing certificate, and waits until nothing plays. Android
   shows its install confirm screen. The first time, Android asks you to allow Zapp to install apps; the app
   opens that settings screen for you (Fire TV: *Apps from Unknown Sources* in Developer options).
+- **Approval (1.1.1+, with a Zapp server that sends it):** when Zapp asks for an OK before install, the TV
+  downloads and checks the APK, then waits. It goes on when you approve it in Zapp (the TV asks every 5 s
+  while it waits and the app is open) or press *Install now* on the TV (a small dialog when nothing plays, or
+  the button in the TV app settings). Cancel it in Zapp and the TV deletes the file. Right before install the
+  file is checked again (size, sha256, package, version, signing certificate). A new *Update* / *Retry* in Zapp
+  lifts the 6-hour pause after a failed try. Older servers: no approval step, same as 1.1.
 - Optional update notice: in the TV app settings, tick *Tell me when a newer TV app is on GitHub*. The app then
   checks this repo's latest release at most once a day and shows a short notice. It never downloads or installs
   anything. Off by default.
 - The Zapp web app shows each TV's app version in **Settings > Devices** and on the Server tab, with a hint when
-  a TV app is older than the server expects.
+  a TV app is older than the server expects. Since 1.1.2 the TV checks in on its own in the background right
+  after any update (Zapp, adb, a store) and after the TV starts, so the new version shows without opening the
+  app (paired TVs only; a few tries over about 2 minutes while the network comes up, no screen, no wake-up).
+- **Background update (1.2+):** the TV app does not need to be open. Every 15 minutes (Android's minimum, only
+  with network, Doze respected) a paired TV makes one call to its Zapp server. Only when Zapp asks for an update
+  does it download, check and install, with the same rules as above (approval, 6-hour pause, *Retry* lifts it).
+  While it waits for approval it looks again about every 90 s for up to an hour, then every 15 minutes. It never
+  installs while the TV app plays; when the app is open, the in-app path above runs instead.
+  - Android 12+ (for example Google TV): the install asks for no confirm where Android allows it (an app
+    updating itself); else as below.
+  - Android 10/11 (for example a Sony TV): Android's confirm screen is needed. Without the app open the TV shows
+    a silent notification (*Zapp TV x is ready*) that opens it, and the screen also opens the next time you
+    start the app. Zapp shows *awaiting confirm* ("confirm on the TV").
+  - Fire OS (Android 7/9): the confirm screen opens by itself only while the TV is in standby (never over
+    another app in use); else the notification and the next app start, as above.
 
 ## Launcher rows (home screen)
 
@@ -197,8 +217,8 @@ from them on its own (Zapp Settings > TV app), so keep the names exact:
 
 The release notes end with a `versionCode: <code>` line as a fallback. Make the two small files with:
 
-    cd dist && sha256sum zapp-tv-1.1.apk > zapp-tv-1.1.apk.sha256
-    printf '{"versionName": "%s", "versionCode": %s}\n' 1.1 31 > zapp-tv-1.1.json
+    cd dist && sha256sum zapp-tv-1.2.apk > zapp-tv-1.2.apk.sha256
+    printf '{"versionName": "%s", "versionCode": %s}\n' 1.2 34 > zapp-tv-1.2.json
 
 ## Troubleshooting
 
@@ -233,3 +253,10 @@ The release notes end with a `versionCode: <code>` line as a fallback. Make the 
 - In-app update (1.1+): `REQUEST_INSTALL_PACKAGES` is used only to install a newer Zapp TV APK from your own Zapp
   server, after the size, sha256, package name, version and signing-certificate checks. It never installs other
   apps and never acts while something plays.
+- Start-up check-in (1.1.2+): `RECEIVE_BOOT_COMPLETED` (already present before through the launcher-row scheduler) lets a paired TV send one GET to its own Zapp server
+  after the TV starts (same call the open app makes every 5 minutes). No screen, no wake lock, no timers.
+- Background update (1.2+): a WorkManager job every 15 minutes (no alarms, no foreground service, no wake lock
+  of its own). `POST_NOTIFICATIONS` / `USE_FULL_SCREEN_INTENT` are only for the confirm notification; the app
+  never asks for them at runtime and never asks for overlay rights. The notification is silent; full screen
+  only while the screen is on (it never wakes a TV). Android 13+ with notifications off: the confirm screen
+  waits for the next app start.

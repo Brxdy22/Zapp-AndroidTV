@@ -29,5 +29,4 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/work/.cache -e GRADLE_USER_HOME=
 VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
 mkdir -p dist
 cp app/build/outputs/apk/release/app-release.apk "dist/zapp-tv-$VER.apk"
-cp "dist/zapp-tv-$VER.apk" dist/zapp-tv.apk
 ls -l "dist/zapp-tv-$VER.apk"
