@@ -3,6 +3,26 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
+## 1.4 (2026-12-18)
+Native player bridge version (`npVer`) 9. Needs a Zapp web build that sends `rect` only to npVer 9+; older web
+builds never send it and play full screen as before.
+
+**Changes**
+- Real `rect`: the native picture moves / shrinks into the web mini player box and grows back to full screen
+  without stopping, re-preparing or restarting playback (same player, same surface, resized only). Audio,
+  subtitles, frame-rate match and the TV display mode stay as they are; no display-mode restore on a rect change.
+- Command: `{"cmd":"rect","x","y","w","h","vw","vh"}`. x / y / w / h = the box in the page's CSS px
+  (getBoundingClientRect, viewport space); vw / vh = the viewport size in the same space (innerWidth /
+  innerHeight). The app scales by WebView px / vw (and / vh), so TV zoom and density need no care on the web side.
+  Without vw / vh: CSS px x display density. `{"cmd":"rect"}`, w or h <= 0, or a box within 0.5 % of the whole
+  screen = full screen. A value that is not a number = refused (`rect`). The box is clipped to the screen.
+- The rect is kept across `open` (zap inside the mini box) and taken while idle (used by the next open); `stop`
+  (and an app-side end) clears it: the next play starts full screen unless the web sends `rect` again.
+- In a box, fill / zoom show as fit (a SurfaceView is not clipped to the box); stretch / 16:9 / 4:3 as chosen.
+  Subtitles move into the box (text size follows the box).
+- No native rounded corners (a SurfaceView ignores clipToOutline): the web card shape gives them (the picture
+  is seen only through the page's transparent hole).
+
 ## 1.3 (2026-12-16)
 Needs a Zapp server that sends `requested` and `approved` in the TV app offer (Zapp 1.1+). Older servers: the TV
 never updates itself (use adb).

@@ -19,6 +19,12 @@ object NpAspect {
         return s.takeIf { it in MODES }
     }
 
+    /**
+     * 1.4: shape inside a small rect box (mini player). fill / zoom would draw past the box (a SurfaceView is not
+     * clipped by its parent on older Android), so they show as fit there; full screen keeps the real mode.
+     */
+    fun inBox(m: String): String = if (m == "fill" || m == "zoom") "fit" else m
+
     private fun forced(m: String): Double? = when (m) { "169" -> 16.0 / 9.0; "43" -> 4.0 / 3.0; else -> null }
 
     /**

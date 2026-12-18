@@ -12,7 +12,7 @@ import java.util.Locale
 object NpCore {
     const val MAX_CMD = 8192
     const val MAX_PATH = 2048
-    const val VER = 8           // ZappApp.npVer(): 2 = audio/text/rep/tracks (APK 0.8.1), 3 = stats event (0.8.2), 4 = night/avdelay (0.8.3), 5 = open.fps + mode.afr (0.8.4), 6 = mode.hout (0.8.5), 7 = live (0.9.0: latencyMax, pos.edge, cmd live), 8 = picture shape (0.9.4: cmd aspect, open.aspect)
+    const val VER = 9           // ZappApp.npVer(): 2 = audio/text/rep/tracks (APK 0.8.1), 3 = stats event (0.8.2), 4 = night/avdelay (0.8.3), 5 = open.fps + mode.afr (0.8.4), 6 = mode.hout (0.8.5), 7 = live (0.9.0: latencyMax, pos.edge, cmd live), 8 = picture shape (0.9.4: cmd aspect, open.aspect), 9 = real rect (1.4: cmd rect moves / sizes the picture, no reload)
     const val MAX_TRACKS = 64   // per type in the tracks event
     const val MAX_LABEL = 100
     const val RESUME_PATH = "/api/vod/resume"
@@ -43,7 +43,14 @@ object NpCore {
         data class Night(val preset: String) : Cmd()   // 0.8.3
         data class AvDelay(val ms: Int) : Cmd()        // 0.8.3
         data class Aspect(val m: String) : Cmd()       // 0.9.4: picture shape now (VOD + live)
-        data class Rect(val x: Int, val y: Int, val w: Int, val h: Int) : Cmd()
+        /**
+         * 1.4 (npVer 9): picture box. x / y / w / h in the page's CSS px (getBoundingClientRect: viewport space);
+         * vw / vh = the viewport size in that same space (innerWidth / innerHeight), 0 = not sent (then CSS px x density).
+         * w or h <= 0 (or missing) = full screen ([full]).
+         */
+        data class Rect(val x: Double, val y: Double, val w: Double, val h: Double, val vw: Double = 0.0, val vh: Double = 0.0) : Cmd() {
+            val full: Boolean get() = w <= 0.0 || h <= 0.0
+        }
         data class Bad(val why: String) : Cmd()
     }
 
@@ -75,14 +82,58 @@ object NpCore {
                 "avdelay" -> Cmd.AvDelay(NpDsp.clampMs(num(o, "ms") ?: return Cmd.Bad("avdelay_ms")))
                 "aspect" -> Cmd.Aspect(NpAspect.mode(o.opt("m")) ?: return Cmd.Bad("aspect"))
                 "video" -> Cmd.Video(o.optBoolean("off", false))
-                "rect" -> Cmd.Rect(
-                    (num(o, "x") ?: 0).toInt(), (num(o, "y") ?: 0).toInt(),
-                    (num(o, "w") ?: 0).toInt(), (num(o, "h") ?: 0).toInt(),
-                )
+                "rect" -> rect(o)
                 "" -> Cmd.Bad("no_cmd")
                 else -> Cmd.Bad("unknown_cmd")
             }
         } catch (_: Exception) { Cmd.Bad("json") }
+    }
+
+    /** Largest CSS px value taken (anything past it is clamped; a real page is a few thousand px at most). */
+    const val RECT_MAX = 100_000.0
+
+    /**
+     * 1.4: cmd rect {x, y, w, h, vw?, vh?}. Missing key = 0; a present key that is not a finite number = Bad("rect").
+     * w / h clamped to 0..RECT_MAX, x / y to +-RECT_MAX, vw / vh <= 0 = not sent. {cmd:"rect"} alone = full screen.
+     */
+    private fun rect(o: JSONObject): Cmd {
+        fun d(k: String): Double? {
+            if (!o.has(k) || o.isNull(k)) return 0.0
+            val v = (o.opt(k) as? Number)?.toDouble() ?: return null
+            return if (v.isNaN() || v.isInfinite()) null else v
+        }
+        val x = d("x") ?: return Cmd.Bad("rect"); val y = d("y") ?: return Cmd.Bad("rect")
+        val w = d("w") ?: return Cmd.Bad("rect"); val h = d("h") ?: return Cmd.Bad("rect")
+        val vw = d("vw") ?: return Cmd.Bad("rect"); val vh = d("vh") ?: return Cmd.Bad("rect")
+        return Cmd.Rect(
+            x.coerceIn(-RECT_MAX, RECT_MAX), y.coerceIn(-RECT_MAX, RECT_MAX),
+            w.coerceIn(0.0, RECT_MAX), h.coerceIn(0.0, RECT_MAX),
+            vw.coerceIn(0.0, RECT_MAX), vh.coerceIn(0.0, RECT_MAX),
+        )
+    }
+
+    /**
+     * 1.4: the picture box in root px [left, top, width, height], or null = full screen (the whole root).
+     * Scale per axis = webW / vw (webH / vh) when the page sent its viewport size, else the display density
+     * (WebView: 1 CSS px = density px at page scale 1). The WebView's own offset in root is added. The box is clipped to
+     * the root and kept at least 2 x 2 px (a box off screen never jumps to full screen). A box within 0.5 % of the
+     * root on every edge = null (full, no hairline bars).
+     */
+    fun rectBox(r: Cmd.Rect?, webL: Int, webT: Int, webW: Int, webH: Int, density: Float, rootW: Int, rootH: Int): IntArray? {
+        if (r == null || r.full || rootW <= 0 || rootH <= 0) return null
+        val dens = if (density.isNaN() || density.isInfinite() || density <= 0f) 1.0 else density.toDouble()
+        val sx = if (r.vw > 0.0 && webW > 0) webW / r.vw else dens
+        val sy = if (r.vh > 0.0 && webH > 0) webH / r.vh else dens
+        var l = Math.round(webL + r.x * sx).coerceIn(0L, rootW.toLong()).toInt()
+        var t = Math.round(webT + r.y * sy).coerceIn(0L, rootH.toLong()).toInt()
+        val rr = Math.round(webL + (r.x + r.w) * sx).coerceIn(0L, rootW.toLong()).toInt()
+        val bb = Math.round(webT + (r.y + r.h) * sy).coerceIn(0L, rootH.toLong()).toInt()
+        var w = rr - l; var h = bb - t
+        val ex = maxOf(1, rootW / 200); val ey = maxOf(1, rootH / 200)
+        if (l <= ex && t <= ey && rootW - rr <= ex && rootH - bb <= ey) return null
+        if (w < 2) { w = 2; l = l.coerceAtMost(rootW - 2).coerceAtLeast(0) }
+        if (h < 2) { h = 2; t = t.coerceAtMost(rootH - 2).coerceAtLeast(0) }
+        return intArrayOf(l, t, w, h)
     }
 
     private fun open(o: JSONObject): Cmd {

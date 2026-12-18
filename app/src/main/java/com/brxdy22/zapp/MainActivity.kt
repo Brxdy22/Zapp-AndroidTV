@@ -138,6 +138,8 @@ class MainActivity : Activity() {
         return off
     }
 
+    private var npRectEarly: NpCore.Cmd.Rect? = null
+
     private fun npRun(c: NpCore.Cmd) {
         if (isFinishing) return
         if (c is NpCore.Cmd.Open) {
@@ -145,9 +147,10 @@ class MainActivity : Activity() {
             if (!npOn() || b == null) { npEmit(NpEv.error(c.id, "disabled", 0, "", true, true, "")); return }
             val p = np ?: NativePlayer(this, root, web, ::npEmit, { npFailed() }, { on -> keep.native(on); applyAwake() },
                 Nav.appHeader(BuildConfig.VERSION_NAME), { NpCore.ptOff(prefs.getString("pt", null)) },
-                { prefs.getString("afr", null) ?: "vod" }).also { np = it }
+                { prefs.getString("afr", null) ?: "vod" }).also { np = it; it.rect(npRectEarly); npRectEarly = null }
             p.open(c, b, store.token)
-        } else np?.run(c)
+        } else if (c is NpCore.Cmd.Rect && np == null) npRectEarly = c // 1.4: rect before the first open ever
+        else { if (c is NpCore.Cmd.Stop) npRectEarly = null; np?.run(c) }
     }
 
     /** ZappApp.np body (JavaBridge thread, or the UI thread for the test aid): check, then run on the UI thread. */

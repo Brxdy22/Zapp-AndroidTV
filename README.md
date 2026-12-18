@@ -3,7 +3,7 @@
 The Android TV and Fire TV app for **Zapp**, the self-hosted IPTV player for Dispatcharr.
 Server repo: [Zapp server](https://github.com/Brxdy22/zapp).
 
-Version 1.3. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Version 1.4. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
@@ -48,10 +48,12 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.3.apk` from the [1.3 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.3) of this repo
+Get `zapp-tv-1.4.apk` from the [1.4 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.4) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
 (see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); updates from Zapp
-(started in the Zapp web app) need Zapp server 1.1 or later.
+(started in the Zapp web app) need Zapp server 1.1 or later. The seamless mini player (1.4: the native picture
+moves into the web mini player and back without restarting) needs Zapp server 1.2 or later; older servers keep
+full-screen playback.
 
 ### With adb (any Android TV or Fire TV)
 
@@ -60,7 +62,7 @@ Get `zapp-tv-1.3.apk` from the [1.3 release](https://github.com/Brxdy22/Zapp-And
 2. From a computer on the same network:
 
        adb connect <tv-address>:5555
-       adb install -r zapp-tv-1.3.apk
+       adb install -r zapp-tv-1.4.apk
        adb shell am start -n com.brxdy22.zapp/.MainActivity --es url https://zapp.example.com
 
    Accept the debugging prompt on the TV the first time. The `url` extra is optional: the TV asks
@@ -211,8 +213,8 @@ from them on its own (Zapp Settings > TV app), so keep the names exact:
 
 The release notes end with a `versionCode: <code>` line as a fallback. Make the two small files with:
 
-    cd dist && sha256sum zapp-tv-1.3.apk > zapp-tv-1.3.apk.sha256
-    printf '{"versionName": "%s", "versionCode": %s}\n' 1.3 36 > zapp-tv-1.3.json
+    cd dist && sha256sum zapp-tv-1.4.apk > zapp-tv-1.4.apk.sha256
+    printf '{"versionName": "%s", "versionCode": %s}\n' 1.4 37 > zapp-tv-1.4.json
 
 ## Troubleshooting
 

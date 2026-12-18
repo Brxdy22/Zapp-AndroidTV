@@ -218,6 +218,11 @@ class NativePlayer(
     private val rootLayout = View.OnLayoutChangeListener { _, l, t, r, b, l0, t0, r0, b0 ->
         if (r - l != r0 - l0 || b - t != b0 - t0) ui.post { applyAspect() } // never relayout inside a layout pass
     }
+    // 1.4 (npVer 9): picture box from cmd rect (mini player); null = full screen. Kept in page units and turned
+    // into root px on every apply (WebView / root size changes follow). Survives open (zap in the mini box);
+    // cleared by stop / release (web closed the player).
+    private var rect: NpCore.Cmd.Rect? = null
+    private var box: IntArray? = null
     // 0.9.4 (bug 3): bounded audio event log (test aid state + stats.au), no URLs / messages
     private val audioLog = NpAudioLog()
 
@@ -245,6 +250,7 @@ class NativePlayer(
             .safe("audioMode") { audioMode }.safe("vdec") { vdec }.safe("adec") { adec }.safe("afr") { afrText() }.safe("afrFps") { afrFps }
             .safe("hold") { hold }.safe("fx") { fxWant }.safe("buf") { buf.cls }
             .safe("aspect") { aspect }.safe("surf") { surface?.let { "${it.width}x${it.height}" } }.safe("box") { "${root.width}x${root.height}" }
+            .safe("rect") { box?.joinToString(",") ?: "full" }
             .safe("vsize") { "${vW}x${vH} par=$vPar" }.safe("audioLog") { audioLog.toJson() }
             .safe("stats") { JSONObject().safe("stalls") { stats.n }.safe("stalledMs") { stats.stalledMs(now) }.safe("ff") { stats.ff } }
             .safe("behindAt") { behindAt }.safe("recoverAt") { recoverAt }.safe("stuckAt") { stuckAt }.safe("now") { now }
@@ -292,7 +298,7 @@ class NativePlayer(
             }
             root.addView(sv, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             root.addOnLayoutChangeListener(rootLayout)
-            root.addView(st, 1, ViewGroup.LayoutParams(-1, -1))
+            root.addView(st, 1, FrameLayout.LayoutParams(-1, -1))
             surface = sv; subs = st
         }
         player?.let { return it }
@@ -450,7 +456,18 @@ class NativePlayer(
         if (firstFrame && !hold) mode() // keep / none / nofps: mode.afr now known (a switch re-sends at its end)
     }
 
+    /**
+     * 1.4 (npVer 9): move / size the picture to the page's box, or back to full screen (full / null). Only the
+     * SurfaceView + SubtitleView layout changes: same player, same surface (resized, never destroyed), no stop,
+     * no re-prepare, no AFR restore. Taken while idle too (stored, used by the next open).
+     */
+    fun rect(c: NpCore.Cmd.Rect?) {
+        rect = c?.takeUnless { it.full }
+        applyAspect()
+    }
+
     fun run(c: NpCore.Cmd) {
+        if (c is NpCore.Cmd.Rect) { rect(c); return }
         val p = player ?: return
         if (!active && c !is NpCore.Cmd.Stop) return
         when (c) {
@@ -475,7 +492,7 @@ class NativePlayer(
             is NpCore.Cmd.Night -> { fx.dsp.wantPreset = c.preset; fxChanged() }
             is NpCore.Cmd.AvDelay -> { fx.dsp.wantMs = c.ms; fxChanged() }
             is NpCore.Cmd.Aspect -> { aspect = c.m; applyAspect() } // 0.9.4: at once, no reload
-            // rect -> accepted, no effect yet
+            is NpCore.Cmd.Rect -> rect(c) // 1.4: normally taken before the active gate (see rect)
             else -> {}
         }
     }
@@ -579,6 +596,7 @@ class NativePlayer(
     /** Web closed the player: stop, show the page again, keep the instance warm for 60 s. */
     fun stop() {
         startFast = false
+        rect = null; applyAspect() // 1.4: the next open starts full screen unless the web sends rect again
         ui.removeCallbacks(tick); ui.removeCallbacks(stuckCheck)
         player?.let { it.stop(); it.clearMediaItems() }
         hide()
@@ -592,6 +610,7 @@ class NativePlayer(
         stopMeter()
         player?.let { it.removeListener(listener); it.removeAnalyticsListener(analytics); it.release() }
         player = null; lc = null
+        rect = null; applyAspect()
         hide()
         if (was && why != null) emit(NpEv.stopped(id, why))
     }
@@ -622,16 +641,39 @@ class NativePlayer(
         if (active) sendStats()
     }
 
-    /** 0.9.4: size the surface for the current shape, video size and root size (no-op when unchanged). */
+    /**
+     * 0.9.4: size the surface for the current shape, video size and root size (no-op when unchanged).
+     * 1.4: with a rect box the picture is sized inside the box (NpAspect.inBox) and placed at its centre by margins
+     * (gravity top-left); the SubtitleView takes the box too. Full screen = centred in the whole root as before.
+     */
     private fun applyAspect() {
         val sv = surface ?: return
         val bw = root.width; val bh = root.height
         if (bw <= 0 || bh <= 0) return // not laid out yet: the root layout listener comes back
-        val wh = NpAspect.size(aspect, bw, bh, vW, vH, vPar)
+        val b = NpCore.rectBox(rect, web.left, web.top, web.width, web.height, ctx.resources.displayMetrics.density, bw, bh)
+        box = b
         val lp = sv.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(-1, -1)
-        if (lp.width == wh[0] && lp.height == wh[1] && lp.gravity == Gravity.CENTER) return
-        lp.width = wh[0]; lp.height = wh[1]; lp.gravity = Gravity.CENTER
-        sv.layoutParams = lp
+        val g: Int; val ml: Int; val mt: Int; val wh: IntArray
+        if (b == null) {
+            wh = NpAspect.size(aspect, bw, bh, vW, vH, vPar); g = Gravity.CENTER; ml = 0; mt = 0
+        } else {
+            wh = NpAspect.size(NpAspect.inBox(aspect), b[2], b[3], vW, vH, vPar)
+            g = Gravity.TOP or Gravity.LEFT; ml = b[0] + (b[2] - wh[0]) / 2; mt = b[1] + (b[3] - wh[1]) / 2
+        }
+        if (lp.width != wh[0] || lp.height != wh[1] || lp.gravity != g || lp.leftMargin != ml || lp.topMargin != mt) {
+            lp.width = wh[0]; lp.height = wh[1]; lp.gravity = g
+            lp.setMargins(ml, mt, 0, 0)
+            sv.layoutParams = lp
+        }
+        val st = subs ?: return
+        val sp = st.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(-1, -1)
+        val sw = b?.get(2) ?: -1; val sh = b?.get(3) ?: -1
+        val sl = b?.get(0) ?: 0; val stp = b?.get(1) ?: 0
+        if (sp.width != sw || sp.height != sh || sp.leftMargin != sl || sp.topMargin != stp || sp.gravity != Gravity.TOP or Gravity.LEFT) {
+            sp.width = sw; sp.height = sh; sp.gravity = Gravity.TOP or Gravity.LEFT
+            sp.setMargins(sl, stp, 0, 0)
+            st.layoutParams = sp
+        }
     }
 
     private fun state(s: String) { if (s != lastState) { lastState = s; emit(NpEv.state(s, id)) } }

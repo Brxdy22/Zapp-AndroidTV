@@ -38,7 +38,68 @@ class NpCoreTest {
         assertEquals(Cmd.Text(null), NpCore.parse("""{"cmd":"text","i":null}"""))
         assertEquals(Cmd.Text(0), NpCore.parse("""{"cmd":"text","i":0}"""))
         assertEquals(Cmd.Video(true), NpCore.parse("""{"cmd":"video","off":true}"""))
-        assertEquals(Cmd.Rect(1, 2, 3, 4), NpCore.parse("""{"cmd":"rect","x":1,"y":2,"w":3,"h":4}"""))
+        assertEquals(Cmd.Rect(1.0, 2.0, 3.0, 4.0), NpCore.parse("""{"cmd":"rect","x":1,"y":2,"w":3,"h":4}"""))
+    }
+
+    // --- 1.4 rect (npVer 9)
+    @Test fun rectParse() {
+        assertEquals(Cmd.Rect(10.5, 20.0, 320.0, 180.0, 1280.0, 720.0),
+            NpCore.parse("""{"cmd":"rect","x":10.5,"y":20,"w":320,"h":180,"vw":1280,"vh":720}"""))
+        val full = NpCore.parse("""{"cmd":"rect"}""") as Cmd.Rect
+        assertTrue(full.full)
+        assertTrue((NpCore.parse("""{"cmd":"rect","x":5,"y":5,"w":0,"h":100}""") as Cmd.Rect).full)
+        assertTrue((NpCore.parse("""{"cmd":"rect","w":100,"h":-4}""") as Cmd.Rect).full)  // clamped to 0 = full
+        assertFalse((NpCore.parse("""{"cmd":"rect","w":1,"h":1}""") as Cmd.Rect).full)
+        assertEquals(Cmd.Rect(0.0, 0.0, 10.0, 10.0), NpCore.parse("""{"cmd":"rect","x":null,"w":10,"h":10,"vw":null}"""))
+        // clamps
+        assertEquals(Cmd.Rect(-NpCore.RECT_MAX, NpCore.RECT_MAX, NpCore.RECT_MAX, 5.0, 0.0, 0.0),
+            NpCore.parse("""{"cmd":"rect","x":-1e9,"y":1e9,"w":1e12,"h":5,"vw":-3,"vh":0}"""))
+        // bad values
+        assertEquals(Cmd.Bad("rect"), NpCore.parse("""{"cmd":"rect","x":"10","w":10,"h":10}"""))
+        assertEquals(Cmd.Bad("rect"), NpCore.parse("""{"cmd":"rect","w":true,"h":10}"""))
+        assertEquals(Cmd.Bad("rect"), NpCore.parse("""{"cmd":"rect","w":10,"h":10,"vw":"1280"}"""))
+        assertEquals(Cmd.Bad("rect"), NpCore.parse("""{"cmd":"rect","w":[1],"h":10}"""))
+    }
+
+    @Test fun rectBox() {
+        fun r(x: Double, y: Double, w: Double, h: Double, vw: Double = 0.0, vh: Double = 0.0) = Cmd.Rect(x, y, w, h, vw, vh)
+        // full / none / not laid out -> null
+        assertNull(NpCore.rectBox(null, 0, 0, 1920, 1080, 2f, 1920, 1080))
+        assertNull(NpCore.rectBox(r(0.0, 0.0, 0.0, 0.0), 0, 0, 1920, 1080, 2f, 1920, 1080))
+        assertNull(NpCore.rectBox(r(10.0, 10.0, 100.0, 100.0), 0, 0, 1920, 1080, 2f, 0, 1080))
+        // viewport size sent: scale = web px / vw (TV zoom, density, WebView scale all folded in)
+        assertEquals(listOf(1440, 765, 420, 237),
+            NpCore.rectBox(r(960.0, 510.0, 280.0, 158.0, 1280.0, 720.0), 0, 0, 1920, 1080, 2f, 1920, 1080)!!.toList())
+        // no viewport size: CSS px x density
+        assertEquals(listOf(200, 100, 640, 360),
+            NpCore.rectBox(r(100.0, 50.0, 320.0, 180.0), 0, 0, 1920, 1080, 2f, 1920, 1080)!!.toList())
+        // bad density -> 1
+        assertEquals(listOf(100, 50, 320, 180),
+            NpCore.rectBox(r(100.0, 50.0, 320.0, 180.0), 0, 0, 1920, 1080, Float.NaN, 1920, 1080)!!.toList())
+        // WebView offset in root added
+        assertEquals(listOf(110, 70, 320, 180),
+            NpCore.rectBox(r(100.0, 50.0, 320.0, 180.0), 10, 20, 1900, 1060, 1f, 1920, 1080)!!.toList())
+        // the whole viewport (or within 0.5 %) = full screen
+        assertNull(NpCore.rectBox(r(0.0, 0.0, 1280.0, 720.0, 1280.0, 720.0), 0, 0, 1920, 1080, 1.5f, 1920, 1080))
+        assertNull(NpCore.rectBox(r(2.0, 1.0, 1277.0, 718.0, 1280.0, 720.0), 0, 0, 1920, 1080, 1.5f, 1920, 1080))
+        assertNull(NpCore.rectBox(r(-50.0, -50.0, 5000.0, 5000.0, 1280.0, 720.0), 0, 0, 1920, 1080, 1.5f, 1920, 1080))
+        // just inside the margin is not full
+        assertEquals(listOf(0, 0, 1900, 1080),
+            NpCore.rectBox(r(0.0, 0.0, 1900.0, 1080.0, 1920.0, 1080.0), 0, 0, 1920, 1080, 1f, 1920, 1080)!!.toList())
+        // clipped to the root
+        assertEquals(listOf(1800, 1000, 120, 80),
+            NpCore.rectBox(r(1800.0, 1000.0, 400.0, 300.0), 0, 0, 1920, 1080, 1f, 1920, 1080)!!.toList())
+        // off screen: a 2 x 2 box at the edge, never full screen
+        assertEquals(listOf(1918, 1078, 2, 2),
+            NpCore.rectBox(r(3000.0, 3000.0, 100.0, 100.0), 0, 0, 1920, 1080, 1f, 1920, 1080)!!.toList())
+        assertEquals(listOf(0, 0, 2, 2),
+            NpCore.rectBox(r(-500.0, -500.0, 100.0, 100.0), 0, 0, 1920, 1080, 1f, 1920, 1080)!!.toList())
+    }
+
+    @Test fun aspectInBox() {
+        assertEquals("fit", NpAspect.inBox("fill")); assertEquals("fit", NpAspect.inBox("zoom"))
+        assertEquals("fit", NpAspect.inBox("fit")); assertEquals("stretch", NpAspect.inBox("stretch"))
+        assertEquals("169", NpAspect.inBox("169")); assertEquals("43", NpAspect.inBox("43"))
     }
 
     @Test fun badCommands() {
@@ -215,7 +276,7 @@ class NpCoreTest {
         assertNull(NpCore.resumeBody(r, -5, 5_400_000))
         assertNull(NpCore.resumeBody(r, 92_000, 90_000))         // pos > dur
         assertNull(NpCore.resumeBody(r, 100, 300))               // dur rounds to 0
-        assertEquals(8, NpCore.VER) // 0.8.4
+        assertEquals(9, NpCore.VER) // 0.8.4
     }
 
     // --- 0.8.2: native default, buffer class, stall stats
@@ -284,7 +345,7 @@ class NpCoreTest {
         assertEquals(Cmd.AvDelay(500), NpCore.parse("""{"cmd":"avdelay","ms":1e6}"""))
         assertEquals(Cmd.AvDelay(0), NpCore.parse("""{"cmd":"avdelay","ms":-1}"""))
         assertEquals(Cmd.Bad("avdelay_ms"), NpCore.parse("""{"cmd":"avdelay","ms":"x"}"""))
-        assertEquals(8, NpCore.VER)
+        assertEquals(9, NpCore.VER)
     }
 
     @Test fun fxAndPassthroughRule() {
@@ -307,7 +368,7 @@ class NpCoreTest {
         assertEquals(23.976f, o(""","fps":23.976""")); assertEquals(25f, o(""","fps":25"""))
         assertNull(o("")); assertNull(o(""","fps":null""")); assertNull(o(""","fps":"24"""")); assertNull(o(""","fps":0"""))
         assertNull(o(""","fps":1""")); assertNull(o(""","fps":-24""")); assertNull(o(""","fps":240"""))
-        assertEquals(8, NpCore.VER)
+        assertEquals(9, NpCore.VER)
         assertEquals(""" "fx":"","afr":"switched:23.976","hout":""}""".trim(),
             NpEv.mode(1, 23.976f, "sdr", "pcm", "", "", "", "", "", "switched:23.976").substringAfter(",\"adec\":\"\","))
     }
@@ -331,7 +392,7 @@ class NpCoreTest {
         assertEquals("tonemap", NpCore.hdrOut("hdr10", "", false, onn, "sdr"))  // Android 14 forced SDR output
         assertEquals("hdr10", NpCore.hdrOut("dv", "", true, sony, "hdr10"))     // forced HDR10: DV converted
         assertEquals("sdr", NpCore.hdrOut("sdr", "", false, sony, "sdr"))
-        assertEquals(8, NpCore.VER)
+        assertEquals(9, NpCore.VER)
         assertEquals(""" "fx":"","afr":"","hout":"tonemap"}""".trim(),
             NpEv.mode(1, 24f, "dv", "pcm", "", "", "", "", "", "", "tonemap").substringAfter(",\"adec\":\"\","))
     }
@@ -348,7 +409,7 @@ class NpCoreTest {
         assertEquals(12000L, m(""","latencyMax":12000""")); assertEquals(18000L, m(""","latencyMax":18000.9"""))
         assertEquals(30000L, NpCore.latencyMax(30000, null)); assertNull(NpCore.latencyMax(Double.NaN, null))
         assertTrue(NpCore.parse("""{"cmd":"live"}""") === Cmd.Live)
-        assertEquals(8, NpCore.VER)
+        assertEquals(9, NpCore.VER)
     }
 
     @Test fun posEdge() {
