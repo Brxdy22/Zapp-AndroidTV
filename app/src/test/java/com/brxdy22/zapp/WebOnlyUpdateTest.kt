@@ -92,8 +92,7 @@ class WebOnlyUpdateTest {
         val su = File(src, "SelfUpdate.kt").readText()
         assertFalse(su.contains("PeriodicWorkRequest"))
         assertTrue(su.contains("OneTimeWorkRequestBuilder<UpdateRunWorker>"))
-        assertTrue(SelfUpdateCore.OLD_WORK.containsAll(listOf("selfupdate", "selfupdate-next")))  // 1.2 jobs cancelled
-        assertTrue(su.contains("cancelUniqueWork"))
+        assertFalse(su.contains("cleanupLegacy"))  // 1.5: 1.2 legacy cleanup gone
         assertFalse(su.contains("Notification.Builder"))
         assertTrue(su.contains("setAppPackageName(SelfUpdateCore.OWN_PKG)"))
     }

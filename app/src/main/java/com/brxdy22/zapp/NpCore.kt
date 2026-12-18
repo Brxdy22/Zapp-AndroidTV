@@ -12,7 +12,7 @@ import java.util.Locale
 object NpCore {
     const val MAX_CMD = 8192
     const val MAX_PATH = 2048
-    const val VER = 9           // ZappApp.npVer(): 2 = audio/text/rep/tracks (APK 0.8.1), 3 = stats event (0.8.2), 4 = night/avdelay (0.8.3), 5 = open.fps + mode.afr (0.8.4), 6 = mode.hout (0.8.5), 7 = live (0.9.0: latencyMax, pos.edge, cmd live), 8 = picture shape (0.9.4: cmd aspect, open.aspect), 9 = real rect (1.4: cmd rect moves / sizes the picture, no reload)
+    const val VER = 10          // ZappApp.npVer(): 2 = audio/text/rep/tracks (APK 0.8.1), 3 = stats event (0.8.2), 4 = night/avdelay (0.8.3), 5 = open.fps + mode.afr (0.8.4), 6 = mode.hout (0.8.5), 7 = live (0.9.0: latencyMax, pos.edge, cmd live), 8 = picture shape (0.9.4: cmd aspect, open.aspect), 9 = real rect (1.4: cmd rect moves / sizes the picture, no reload), 10 = 1.5: open.sub / open.pt / open.afr, cmd warm, stats.zap + stats.live
     const val MAX_TRACKS = 64   // per type in the tracks event
     const val MAX_LABEL = 100
     const val RESUME_PATH = "/api/vod/resume"
@@ -31,11 +31,15 @@ object NpCore {
             val fps: Float? = null, // 0.8.4: server probe fps (frame-rate match); null = unknown
             val latencyMaxMs: Long? = null, // 0.9.0: live max offset (LiveConfiguration.maxOffsetMs); null = Media3 default
             val aspect: String = "fit", // 0.9.4: picture shape (NpAspect.MODES); missing / unknown -> fit
+            val sub: NpSub.Sub? = null, // 1.5: subtitle size + box; null = today's look (m, box)
+            val pt: String? = null,     // 1.5: passthrough auto|off from the server; null = not sent (cfg / local)
+            val afr: String? = null,    // 1.5: frame-rate match off|vod|all from the server; null = not sent
         ) : Cmd()
         object Play : Cmd()
         object Pause : Cmd()
         data class Seek(val ms: Long) : Cmd()
         object Stop : Cmd()
+        object Warm : Cmd()                            // 1.5 (npVer 10): build the player now, no media (hi class only)
         object Live : Cmd()                            // 0.9.0: go to the live point (VOD: ignored)
         data class Audio(val i: Int) : Cmd()
         data class Text(val i: Int?) : Cmd()
@@ -68,6 +72,7 @@ object NpCore {
                 "pause" -> Cmd.Pause
                 "stop" -> Cmd.Stop
                 "live" -> Cmd.Live
+                "warm" -> Cmd.Warm
                 "seek" -> {
                     val ms = num(o, "ms") ?: return Cmd.Bad("seek_ms")
                     Cmd.Seek(ms.coerceAtLeast(0))
@@ -162,8 +167,22 @@ object NpCore {
             fps = fps(o.opt("fps")),
             latencyMaxMs = latencyMax(o.opt("latencyMax"), lat),
             aspect = NpAspect.mode(o.opt("aspect")) ?: "fit",
+            sub = NpSub.parse(o.opt("sub")),
+            pt = pt(o.opt("pt")), afr = afr(o.opt("afr")),
         )
     }
+
+    /** 1.5: passthrough value from open / server config: "auto" | "off", anything else null (not set). */
+    fun pt(v: Any?): String? = (v as? String)?.takeIf { it == "auto" || it == "off" }
+
+    /** 1.5: frame-rate match value from open / server config: "off" | "vod" | "all", anything else null (not set). */
+    fun afr(v: Any?): String? = (v as? String)?.takeIf { it == "off" || it == "vod" || it == "all" }
+
+    /** 1.5: passthrough off for this open. Precedence: open.pt, then server config (/me cache), then the local setting. */
+    fun ptOffFor(open: String?, cfg: String?, local: Boolean): Boolean = (pt(open) ?: pt(cfg))?.let { it == "off" } ?: local
+
+    /** 1.5: frame-rate match setting for this open. Precedence: open.afr, then server config, then local (NpAfr.setting). */
+    fun afrFor(open: String?, cfg: String?, local: String?): String = afr(open) ?: afr(cfg) ?: NpAfr.setting(local)
 
     /**
      * 0.9.0: open.latencyMax (live max offset ms). A finite number 0 < v <= 120000 and not below the target
@@ -403,8 +422,11 @@ object NpEv {
 
     /** 0.8.2: per-play metrics: n stalls, ms stalled, ff = ms open -> first frame (-1 none yet), cls = buffer class. */
     /** 0.9.4: `au` appended only when this play had audio trouble (NpAudioLog.statsJson: under, sink, codec counts). */
-    fun stats(id: Long, n: Int, ms: Long, ff: Long, cls: String, au: String = "") =
-        "{\"ev\":\"stats\",\"id\":$id,\"n\":$n,\"ms\":$ms,\"ff\":$ff,\"cls\":${q(cls)}" + (if (au.isEmpty()) "}" else ",\"au\":$au}")
+    /** 1.5: `live` + `zap` (NpZap.statsJson: keep, pl, seg, vinit, ready) appended when given (first-frame metric). */
+    fun stats(id: Long, n: Int, ms: Long, ff: Long, cls: String, au: String = "", zap: String = "", live: Boolean? = null) =
+        "{\"ev\":\"stats\",\"id\":$id,\"n\":$n,\"ms\":$ms,\"ff\":$ff,\"cls\":${q(cls)}" +
+            (if (live == null) "" else ",\"live\":$live") + (if (zap.isEmpty()) "" else ",\"zap\":$zap") +
+            (if (au.isEmpty()) "}" else ",\"au\":$au}")
 
     fun stopped(id: Long, why: String) = "{\"ev\":\"stopped\",\"id\":$id,\"why\":${q(why)}}"
 
@@ -649,4 +671,57 @@ class NpZap {
     fun frame(now: Long): Boolean { if (ff >= 0) return false; ff = d(now); return true }
 
     fun json(): String = "{\"keep\":$keep,\"pl\":$pl,\"seg\":$seg,\"vinit\":$vinit,\"ready\":$ready,\"ff\":$ff}"
+
+    /** 1.5: the `stats.zap` object (ff is already top-level in stats). */
+    fun statsJson(): String = "{\"keep\":$keep,\"pl\":$pl,\"seg\":$seg,\"vinit\":$vinit,\"ready\":$ready}"
+}
+
+/**
+ * 1.5 (npVer 10): subtitle look per open (web sends open.sub {size, bg}). size s|m|l|xl = 0.8 / 1 / 1.25 / 1.5 x
+ * the Media3 default fraction; bg true = white on a ~60 % black box (the look before 1.5), false = no box + black
+ * outline. Missing / bad = today's look (m, box). Pure, JVM-tested.
+ */
+object NpSub {
+    const val BASE = 0.0533f // = SubtitleView.DEFAULT_TEXT_SIZE_FRACTION (media3-ui)
+    const val EDGE_NONE = 0     // CaptionStyleCompat.EDGE_TYPE_NONE
+    const val EDGE_OUTLINE = 1  // CaptionStyleCompat.EDGE_TYPE_OUTLINE
+    const val WHITE = -0x1                 // 0xFFFFFFFF
+    const val BLACK = -0x1000000           // 0xFF000000
+    const val BOX = -0x67000000            // 0x99000000 (~60 % black)
+    const val CLEAR = 0
+
+    data class Sub(val size: String, val bg: Boolean)
+    /** fg, background, window, edge type, edge colour: maps 1:1 to CaptionStyleCompat. */
+    data class Style(val fg: Int, val bg: Int, val window: Int, val edge: Int, val edgeColor: Int)
+
+    private val SIZES = mapOf("s" to 0.8f, "m" to 1f, "l" to 1.25f, "xl" to 1.5f)
+    val BOXED = Style(WHITE, BOX, CLEAR, EDGE_NONE, CLEAR)
+    val OUTLINED = Style(WHITE, CLEAR, CLEAR, EDGE_OUTLINE, BLACK)
+
+    /** open.sub: an object -> Sub (bad size -> m, non-boolean bg -> true); anything else null. */
+    fun parse(v: Any?): Sub? {
+        val o = v as? JSONObject ?: return null
+        val size = (o.opt("size") as? String)?.takeIf { it in SIZES } ?: "m"
+        val bg = o.opt("bg") as? Boolean ?: true
+        return Sub(size, bg)
+    }
+
+    fun fraction(size: String?): Float = BASE * (SIZES[size] ?: 1f)
+
+    fun style(bg: Boolean?): Style = if (bg == false) OUTLINED else BOXED
+}
+
+/**
+ * 1.5 (npVer 10): keep a warm player (ExoPlayer + views, no media) so the first open skips the build. Only on the
+ * hi RAM class (Sony, onn) with no low-RAM flag, no system low-memory state and enough free RAM; lo class (Fire,
+ * any lowRam device) never keeps one. A trim at RUNNING_LOW or worse drops it. Pure, JVM-tested.
+ */
+object NpWarm {
+    const val MIN_AVAIL = 400_000_000L // bytes free RAM needed to build / keep a warm player
+    const val TRIM_DROP = 10           // ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW: at or above -> release warm
+
+    fun ok(cls: String, lowRam: Boolean, availMem: Long, lowMemory: Boolean): Boolean =
+        cls == "hi" && !lowRam && !lowMemory && availMem >= MIN_AVAIL
+
+    fun dropOnTrim(level: Int): Boolean = level >= TRIM_DROP
 }

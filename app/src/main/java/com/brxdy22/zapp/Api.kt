@@ -61,6 +61,9 @@ object Api {
     /** GET /api/device/me (1.1: the body may carry app_update). */
     fun me(base: String, token: String): Res = call("GET", "$base/api/device/me", token)
 
+    /** 1.5 "Unpair this TV": DELETE /api/device/me (the server forgets this device; best effort, caller ignores errors). */
+    fun forget(base: String, token: String): Res = call("DELETE", "$base/api/device/me", token)
+
     /** 1.1 self-update: GET app-update (204 = none). */
     fun appUpdate(base: String, token: String): Res = call("GET", base + SelfUpdateCore.CHECK_PATH, token)
 

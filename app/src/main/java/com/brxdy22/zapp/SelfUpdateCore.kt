@@ -232,8 +232,6 @@ object SelfUpdateCore {
 
     // ---- 1.3 web-requested update while the app is not in front (no polling) ----
 
-    /** 1.2 WorkManager names (periodic poll + follow-up). 1.3 cancels them on start, boot and package replace. */
-    val OLD_WORK = listOf("selfupdate", "selfupdate-next")
     /** 1.3 one-time job, enqueued only when a boot / replace check-in saw an approved request in /me. */
     const val RUN_WORK = "selfupdate-run"
     /** A "playing" flag the activity left behind counts (not idle) this long after it was written, then it is stale. */

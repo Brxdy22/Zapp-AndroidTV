@@ -3,6 +3,29 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
+## 1.5 (2026-12-18)
+Native player bridge version (`npVer`) 10. Player, passthrough, frame-rate match and subtitle look from Zapp need
+Zapp server 1.3+; with an older server the TV keeps its last local choices. versionCode 38.
+
+**Changes**
+- Settings from Zapp: `/api/device/me` `tv_config` (engine, passthrough, frame-rate match) is cached every 5
+  minutes and used by the native player; each native `open` may also carry `pt`, `afr` and `sub` (size s / m / l /
+  xl, box on/off). Order: the open's value, then the server config, then the old local choice. No `tv_config` (old
+  server) clears the cache.
+- Subtitle look: size 0.8 / 1 / 1.25 / 1.5 x the default, and a 60 % box or no box with a black outline.
+- Native auto-off: 3 engine or device faults in 24 hours turn Native off only until those faults are 24 hours old
+  (was permanent until chosen again). Player Native / Web set in Zapp wins.
+- Warm player: `{"cmd":"warm"}` (and 3 s after the Zapp page loads, when native is on) builds the player views and
+  ExoPlayer early without media, so the first picture comes sooner. Skipped on Fire TV, low-RAM devices, low memory
+  or under 400 MB free; an idle warm player is dropped when Android asks for memory.
+- Zap stats: the native `stats` event adds `live` and `zap` timings (playlist, segment, video init, ready) for the
+  server's first-picture metric.
+- Slim settings: the TV app settings dialog is now **Server & pairing** (server address + Unpair this TV, asks
+  first; Zapp is told in the background). Player, passthrough and frame-rate match radios are gone (set in Zapp).
+- Hold-Back menu: Exit Zapp, Reload (error = retry, pairing = fresh code, page = reload), Cancel; Server & pairing
+  only when no Zapp page is loaded.
+- Removed the old 1.0 update clean-up code.
+
 ## 1.4 (2026-12-18)
 Native player bridge version (`npVer`) 9. Needs a Zapp web build that sends `rect` only to npVer 9+; older web
 builds never send it and play full screen as before.

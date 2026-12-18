@@ -27,8 +27,6 @@ import android.text.InputType
 import android.util.Log
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import org.json.JSONObject
 
 /** Zapp TV: full-screen WebView locked to the paired Zapp server, pairing screen, launcher rows, settings. */
@@ -126,30 +124,44 @@ class MainActivity : Activity() {
 
     /** Native player flag (per device; 0.8.2: unset = Native, the main player; an explicit Web / Native choice and the
      *  3-failures-in-24 h auto-off are kept) and an https hostname server. */
-    private fun npWant(): Boolean = NpPref.wanted(if (prefs.contains("np")) prefs.getBoolean("np", true) else null)
+    // 1.5: engine from Zapp (/me tv_config, cached as cfg_engine) when known, else the old local choice; 3 failures
+    // in 24 h = off until they age out (no permanent auto-off)
+    private fun npWant(): Boolean = TvCfg.nativeWanted(prefs.getString("cfg_engine", null),
+        if (prefs.contains("np")) prefs.getBoolean("np", true) else null, prefs.getBoolean("np_auto_off", false),
+        prefs.getString("np_fails", null), System.currentTimeMillis())
     private fun npOn(): Boolean = npWant() && NpCore.baseOk(srv())
 
-    /** One engine failure: true when this one turned native off (3 in 24 h). */
+    /** One engine failure: true when this one turned native off (3 in 24 h; expires as they age out). */
     private fun npFailed(): Boolean {
         val now = System.currentTimeMillis()
         val s = NpFails.add(prefs.getString("np_fails", null), now)
-        val off = NpFails.tripped(s, now)
-        prefs.edit().putString("np_fails", s).apply { if (off) putBoolean("np", false).putBoolean("np_auto_off", true) }.apply()
-        return off
+        prefs.edit().putString("np_fails", s).apply()
+        return NpFails.tripped(s, now)
     }
 
     private var npRectEarly: NpCore.Cmd.Rect? = null
+
+    /** The one native player, built on first need (open or warm). Passthrough / AFR: Zapp's cfg cache, else local. */
+    private fun npGet(): NativePlayer = np ?: NativePlayer(this, root, web, ::npEmit, { npFailed() },
+        { on -> keep.native(on); applyAwake() }, Nav.appHeader(BuildConfig.VERSION_NAME),
+        { NpCore.ptOff(prefs.getString("pt", null)) }, { prefs.getString("afr", null) ?: "vod" },
+        cfgPt = { prefs.getString("cfg_pt", null) }, cfgAfr = { prefs.getString("cfg_afr", null) })
+        .also { np = it; it.rect(npRectEarly); npRectEarly = null }
+
+    /** 1.5: 3 s after a Zapp page finished, warm the native player (NativePlayer.warm skips Fire / lowRam). */
+    private val npWarm = Runnable {
+        if (!isFinishing && resumed && !failed && web.visibility == View.VISIBLE && npOn()) try { npGet().warm() }
+            catch (e: Throwable) { Log.w(TAG, "warm skipped: ${e.javaClass.simpleName}") }
+    }
 
     private fun npRun(c: NpCore.Cmd) {
         if (isFinishing) return
         if (c is NpCore.Cmd.Open) {
             val b = srv()
             if (!npOn() || b == null) { npEmit(NpEv.error(c.id, "disabled", 0, "", true, true, "")); return }
-            val p = np ?: NativePlayer(this, root, web, ::npEmit, { npFailed() }, { on -> keep.native(on); applyAwake() },
-                Nav.appHeader(BuildConfig.VERSION_NAME), { NpCore.ptOff(prefs.getString("pt", null)) },
-                { prefs.getString("afr", null) ?: "vod" }).also { np = it; it.rect(npRectEarly); npRectEarly = null }
-            p.open(c, b, store.token)
-        } else if (c is NpCore.Cmd.Rect && np == null) npRectEarly = c // 1.4: rect before the first open ever
+            npGet().open(c, b, store.token)
+        } else if (c is NpCore.Cmd.Warm) { if (npOn()) npGet().warm() } // 1.5: web cmd warm (npVer 10)
+        else if (c is NpCore.Cmd.Rect && np == null) npRectEarly = c // 1.4: rect before the first open ever
         else { if (c is NpCore.Cmd.Stop) npRectEarly = null; np?.run(c) }
     }
 
@@ -174,6 +186,9 @@ class MainActivity : Activity() {
         .put("np", if (prefs.contains("np")) prefs.getBoolean("np", true) else JSONObject.NULL)
         .put("np_auto_off", prefs.getBoolean("np_auto_off", false))
         .put("np_fails", prefs.getString("np_fails", null) ?: "")
+        .put("cfg", JSONObject().put("engine", prefs.getString("cfg_engine", null) ?: JSONObject.NULL)
+            .put("pt", prefs.getString("cfg_pt", null) ?: JSONObject.NULL)
+            .put("afr", prefs.getString("cfg_afr", null) ?: JSONObject.NULL))
         .safe("npOn") { npOn() }
 
     internal fun testCmd(cmd: String, arg: String?, out: (String) -> Unit) {
@@ -255,7 +270,7 @@ class MainActivity : Activity() {
     /** Switch server (in-app setting or a confirmed intent): sign out of the old one, its rows go, load the new one. */
     private fun setServer(u: String) {
         if (u == srv()) { begin(); return }
-        store.token = null; setCookie(null)
+        store.token = null; setCookie(null); cacheCfg(null)
         Thread { Rows.clearAll(applicationContext) }.start()
         prefs.edit().putString("url", u).apply()
         failed = false; sslFail = false; msg.visibility = View.GONE; retryUrl = null
@@ -282,7 +297,11 @@ class MainActivity : Activity() {
             .also { it.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus() } // safe default: keep the current server
     }
 
-    /** In-app settings: server address, player, app version. first = no server yet (Back exits). */
+    /**
+     * In-app settings (1.5 slim): server address, "Unpair this TV" (paired only) and the version. Player, passthrough
+     * and frame-rate match are managed from Zapp (Settings > TVs); old local prefs stay as the fallback.
+     * first = no server yet (Back exits).
+     */
     private fun showSettings(first: Boolean) {
         if (isFinishing) return
         dialog?.dismiss()
@@ -293,58 +312,19 @@ class MainActivity : Activity() {
             hint = "https://zapp.example.com"; setText(srv() ?: "https://")
             setSelection(text.length)
         }
-        // 1.3: version only; updates are started from Zapp (Settings > Devices), never from the TV
-        val ver = TextView(this).apply {
-            text = "Zapp TV ${BuildConfig.VERSION_NAME}  ·  updates are started from Zapp"
-            setPadding(0, pad / 2, 0, 0)
-        }
-        // 0.8.0: video engine per device; 0.8.2: default Native (never chosen = Native); needs the https Zapp hostname
-        val npWeb = RadioButton(this).apply { text = "Web"; id = View.generateViewId() }
-        val npNat = RadioButton(this).apply { text = "Native (recommended)"; id = View.generateViewId() }
-        val npGrp = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            addView(npWeb); addView(npNat)
-            check(if (npWant()) npNat.id else npWeb.id)
-        }
-        val npNote = TextView(this).apply {
-            text = when {
-                prefs.getBoolean("np_auto_off", false) -> "Native was turned off after 3 failures in 24 h."
-                else -> "Native needs an https server name (else the Web player plays)."
-            }
-        }
         box.addView(TextView(this).apply { text = "Zapp server address" })
         box.addView(field)
-        box.addView(TextView(this).apply { text = "Player"; setPadding(0, pad / 2, 0, 0) })
-        box.addView(npGrp); box.addView(npNote)
-        // 0.8.3: audio passthrough for the native player; Auto = bitstream unless night / A/V delay need PCM
-        val ptAuto = RadioButton(this).apply { text = "Auto"; id = View.generateViewId() }
-        val ptDec = RadioButton(this).apply { text = "Off (decode)"; id = View.generateViewId() }
-        val ptGrp = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            addView(ptAuto); addView(ptDec)
-            check(if (NpCore.ptOff(prefs.getString("pt", null))) ptDec.id else ptAuto.id)
-        }
-        box.addView(TextView(this).apply { text = "Audio passthrough (native player)"; setPadding(0, pad / 2, 0, 0) })
-        box.addView(ptGrp)
-        box.addView(TextView(this).apply { text = "Auto sends Dolby/DTS to the TV or soundbar; night mode and A/V delay switch to decoded sound when the TV can decode it." })
-        // 0.8.4: frame-rate match; prefs `afr` off|vod|all, read at each open. Live is not native yet.
-        val afrOff = RadioButton(this).apply { text = "Off"; id = View.generateViewId() }
-        val afrVod = RadioButton(this).apply { text = "VOD only"; id = View.generateViewId() }
-        val afrAll = RadioButton(this).apply { text = "VOD + live"; id = View.generateViewId() }
-        val afrGrp = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            addView(afrOff); addView(afrVod); addView(afrAll)
-            check(when (NpAfr.setting(prefs.getString("afr", null))) { "off" -> afrOff.id; "all" -> afrAll.id; else -> afrVod.id })
-        }
-        box.addView(TextView(this).apply { text = "Frame-rate match (native player)"; setPadding(0, pad / 2, 0, 0) })
-        box.addView(afrGrp)
-        box.addView(TextView(this).apply { text = "Switches the TV to the film's frame rate (e.g. 24 Hz) at the same resolution; the screen may go black for a moment." })
-        box.addView(ver)
+        box.addView(TextView(this).apply {
+            text = "Zapp TV ${BuildConfig.VERSION_NAME}  ·  managed from Zapp"
+            setPadding(0, pad / 2, 0, 0)
+        })
+        val paired = !first && store.token != null
         val d = AlertDialog.Builder(this)
-            .setTitle(if (first) "Set up Zapp TV" else "TV app settings")
+            .setTitle(if (first) "Set up Zapp TV" else "Server & pairing")
             .setView(android.widget.ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save", null)
             .setNegativeButton(if (first) "Exit" else "Cancel") { di, _ -> di.dismiss() }
+            .apply { if (paired) setNeutralButton("Unpair this TV", null) }
             .setOnDismissListener { if (dialog === it) dialog = null }
             .setOnCancelListener { if (first) finish() }
             .create()
@@ -353,21 +333,34 @@ class MainActivity : Activity() {
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val u = Nav.parseServer(field.text.toString())
                 if (u == null) { field.error = "Not a server address (example: https://zapp.example.com)"; return@setOnClickListener }
-                val want = npGrp.checkedRadioButtonId == npNat.id
-                if (want != npWant()) {
-                    prefs.edit().putBoolean("np", want).apply { if (want) remove("np_fails").remove("np_auto_off") }.apply()
-                    if (!want) npKill("off")
-                }
-                val pt = if (ptGrp.checkedRadioButtonId == ptDec.id) "off" else "auto"
-                if (pt != (prefs.getString("pt", null) ?: "auto")) prefs.edit().putString("pt", pt).apply() // next open
-                val afr = when (afrGrp.checkedRadioButtonId) { afrOff.id -> "off"; afrAll.id -> "all"; else -> "vod" }
-                if (afr != NpAfr.setting(prefs.getString("afr", null))) prefs.edit().putString("afr", afr).apply() // next open
                 d.dismiss()
                 setServer(u)
             }
+            if (paired) d.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { d.dismiss(); askUnpair() }
         }
         dialog = d
         d.show()
+    }
+
+    /** 1.5: confirm, then unpair at once here; the server is told best effort (DELETE /api/device/me) in the back. */
+    private fun askUnpair() {
+        if (isFinishing) return
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Unpair this TV?")
+            .setMessage("This TV signs out of ${srv() ?: "Zapp"}. To use it again, pair it with a new code.")
+            .setPositiveButton("Unpair") { di, _ ->
+                di.dismiss(); dialog = null
+                val b = srv(); val t = store.token
+                if (b != null && t != null) Thread {
+                    try { Api.forget(b, t) } catch (e: Exception) { Log.i(TAG, "unpair: server not told (${e.javaClass.simpleName})") }
+                }.start()
+                unpair()
+            }
+            .setNegativeButton("Cancel") { di, _ -> di.dismiss(); dialog = null }
+            .setOnCancelListener { dialog = null }
+            .show()
+            .also { it.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus() } // safe default: stay paired
     }
 
     /** Update check-in off the main thread (app start / resume, at most every 10 min unless forced), then act. 1.3:
@@ -422,6 +415,7 @@ class MainActivity : Activity() {
                     if (u != errUrl) failed = false
                     errUrl = null
                     npKill(null) // a new page: no orphan native player under it
+                    ui.removeCallbacks(npWarm)
                     keep.reset(); applyAwake()
                 }
                 override fun onPageFinished(v: WebView, u: String?) {
@@ -432,6 +426,7 @@ class MainActivity : Activity() {
                         retryUrl = null
                         // about:blank / the old server's pages stay behind a fresh load: Back must never reach them
                         if (clearHist) { clearHist = false; v.clearHistory() }
+                        ui.removeCallbacks(npWarm); if (npOn()) ui.postDelayed(npWarm, 3_000L) // 1.5
                     }
                 }
                 // TLS certificate trouble: never proceed (cancel, as the default does); our error screen, not a blank page
@@ -486,7 +481,7 @@ class MainActivity : Activity() {
         // No begin() here: onResume (always next) runs it once (cold start = one page load / one pair/start)
         intent?.getStringExtra("url")?.let { askUrl(it) }
         val app = applicationContext
-        Thread { RowsWorker.schedule(app); SelfUpdate.cleanupLegacy(app); SelfUpdate.reportInstalledIfPending(app) }.start()
+        Thread { RowsWorker.schedule(app); SelfUpdate.reportInstalledIfPending(app) }.start()
     }
 
     /** Server error screen: code 0 = unreachable / offline, -1 = TLS certificate refused, else the HTTP status. OK retries. */
@@ -570,9 +565,18 @@ class MainActivity : Activity() {
             // /me may carry app_update (requested / approved in Zapp shows up within 5 min while the app is open)
             if (r != null && r.status == 200) {
                 SelfUpdate.noteMe(applicationContext, r.body)
+                cacheCfg(TvCfg.fromMe(r.body))
                 ui.post { if (!isFinishing) SelfUpdate.kick(this, updHost) }
             }
         }.start()
+    }
+
+    /** 1.5: keep Zapp's tv_config (engine / pt / afr) for the native player; none (old server) = local prefs rule. */
+    private fun cacheCfg(c: TvCfg.Cfg?) {
+        val e = prefs.edit()
+        fun put(k: String, v: String?) { if (v == null) e.remove(k) else e.putString(k, v) }
+        put("cfg_engine", c?.engine); put("cfg_pt", c?.pt); put("cfg_afr", c?.afr)
+        e.apply()
     }
 
     /** Open a web route in the loaded page (launcher deep link while Zapp runs). */
@@ -583,7 +587,7 @@ class MainActivity : Activity() {
 
     private fun unpair() {
         npKill(null)
-        store.token = null; setCookie(null)
+        store.token = null; setCookie(null); cacheCfg(null)
         Thread { Rows.clearAll(applicationContext) }.start()
         ui.removeCallbacks(recheck)
         failed = false; sslFail = false; retryUrl = null; pendingRoute = null
@@ -717,14 +721,37 @@ class MainActivity : Activity() {
         } else nativeMenu()
     }
 
+    /** A Zapp page is up (not the error, pairing or first-run screen). */
+    private fun webLoaded(): Boolean = !failed && web.visibility == View.VISIBLE && pair.visibility != View.VISIBLE &&
+        web.url.let { it != null && it != "about:blank" }
+
+    /** 1.5: Exit / Reload, plus "Server & pairing" only while no Zapp page is loaded (Back closes the menu). */
     private fun nativeMenu() {
         if (isFinishing) return
+        val items = TvMenu.menuItems(webLoaded())
         AlertDialog.Builder(this)
             .setTitle("What do you want to do?")
-            .setItems(arrayOf("Exit Zapp", "TV app settings", "Cancel")) { d, i ->
-                d.dismiss(); if (i == 0) finish() else if (i == 1) showSettings(false)
+            .setItems(items.map { it.label }.toTypedArray()) { d, i ->
+                d.dismiss()
+                when (items.getOrNull(i)) {
+                    TvMenu.Item.EXIT -> finish()
+                    TvMenu.Item.RELOAD -> reloadAny()
+                    TvMenu.Item.SERVER -> showSettings(false)
+                    null -> {}
+                }
             }
             .show()
+    }
+
+    /** Reload: the error screen retries, the pairing screen starts a fresh code, a Zapp page reloads. */
+    private fun reloadAny() {
+        when {
+            srv() == null -> showSettings(true)
+            store.token == null -> showPair()
+            failed -> retry()
+            web.url.let { it == null || it == "about:blank" } -> begin()
+            else -> web.reload()
+        }
     }
 
     /** window.ZappApp for the web menu: exit() closes the app, reload() reloads the page. */
@@ -733,7 +760,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun reload() { ui.post { web.reload() } }
         /** 0.4.0: hand a signed direct-play link (POST /api/tv/handoff) to an external player app. */
         @JavascriptInterface fun openExternal(url: String, title: String, posMs: Long) { ui.post { external(url, title, posMs) } }
-        /** 0.6.0: the web hold-Back menu's "TV app settings" (server address, player). */
+        /** 0.6.0: the web hold-Back menu entry; 1.5: opens the slim "Server & pairing" dialog (server address, unpair). */
         @JavascriptInterface fun settings() { ui.post { showSettings(false) } }
         /** Web page (tvawake.js): true while something plays, false when idle; keeps the screen on only then. */
         @JavascriptInterface fun awake(on: Boolean) { ui.post { keep.page(on); applyAwake() } }
@@ -814,7 +841,10 @@ class MainActivity : Activity() {
         // After sleep: tell the page (live tiles restart when stale, guide reloads); the page also sees visibilitychange
         if (away > 30_000L) web.evaluateJavascript("window.dispatchEvent(new CustomEvent('zappwake',{detail:$away}))", null)
     }
+    // 1.5: memory pressure drops an idle warm player (playback untouched)
+    override fun onTrimMemory(level: Int) { super.onTrimMemory(level); np?.trim(level) }
+    override fun onLowMemory() { super.onLowMemory(); np?.trim(80) }
     override fun onStart() { super.onStart(); SelfUpdate.ui(this, true) }
-    override fun onStop() { npResume(); npKill("app"); applyAwake(); SelfUpdate.notePlay(applicationContext, !keep.idle, force = true); SelfUpdate.ui(this, false); super.onStop() }
+    override fun onStop() { ui.removeCallbacks(npWarm); npResume(); npKill("app"); applyAwake(); SelfUpdate.notePlay(applicationContext, !keep.idle, force = true); SelfUpdate.ui(this, false); super.onStop() }
     override fun onDestroy() { if (ZappTestHook.act?.get() === this) ZappTestHook.act = null; npKill(null); pairGen++; ui.removeCallbacksAndMessages(null); root.removeAllViews(); web.destroy(); super.onDestroy() }
 }

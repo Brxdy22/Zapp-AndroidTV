@@ -160,6 +160,10 @@ class NativePlayer(
     private val appHeader: String,
     private val ptOff: () -> Boolean = { false }, // 0.8.3: setting Audio passthrough = Off (decode), read at open
     private val afrSet: () -> String = { "vod" }, // 0.8.4: setting Frame-rate match off|vod|all, read at open
+    // 1.5: server tv_config (/me cache) pt auto|off and afr off|vod|all; null = not set. open.pt / open.afr win over these,
+    // these win over the local settings above (NpCore.ptOffFor / afrFor)
+    private val cfgPt: () -> String? = { null },
+    private val cfgAfr: () -> String? = { null },
 ) {
     private val ui = Handler(Looper.getMainLooper())
     private var surface: SurfaceView? = null
@@ -200,6 +204,7 @@ class NativePlayer(
     private var afrOn = false       // setting allows this play (else Media3 default frame-rate strategy)
     private var afrLate = false     // fps unknown at open: decide on the video input format (Format.frameRate)
     private var afrFps: Float? = null
+    private var afrSetNow = "vod"   // 1.5: setting for this open (open.afr > server cfg > local), reused by late decide
     private var hold = false
     private var holdPlay = true
     // 0.9.0: live. lc = per-item sizes; win reused by pos (no allocation per tick); recoveries per open
@@ -280,7 +285,35 @@ class NativePlayer(
     private val tick = object : Runnable {
         override fun run() { pos(); if (player?.isPlaying == true) ui.postDelayed(this, 500) }
     }
-    private val idleRelease = Runnable { release() }
+    // 1.5: hi class keeps the stopped player warm (no media) instead of the 60 s idle release (NpWarm)
+    private val idleRelease = Runnable { if (!warmOk()) release() }
+
+    /** Free RAM state now (null = no ActivityManager). */
+    private fun mem(): Pair<ActivityManager, ActivityManager.MemoryInfo>? =
+        (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.let { am ->
+            am to ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        }
+
+    private fun warmOk(): Boolean {
+        val (am, mi) = mem() ?: return false
+        return NpWarm.ok(NpBuf.plan(mi.totalMem, am.isLowRamDevice).cls, am.isLowRamDevice, mi.availMem, mi.lowMemory)
+    }
+
+    /**
+     * 1.5 (npVer 10): build the SurfaceView, SubtitleView and ExoPlayer now, with no media, so the first open only
+     * prepares. Hi class only (NpWarm.ok); lo class (Fire, lowRam) never. true = a player is ready (built now or before).
+     */
+    fun warm(): Boolean {
+        if (player != null) return true
+        if (!warmOk()) return false
+        ensure()
+        return true
+    }
+
+    /** 1.5: memory pressure (onTrimMemory level; onLowMemory = 80): drop the warm player when idle. Playback untouched. */
+    fun trim(level: Int) {
+        if (!active && player != null && NpWarm.dropOnTrim(level)) release()
+    }
 
     val playing: Boolean get() = active
 
@@ -290,12 +323,9 @@ class NativePlayer(
             val sv = SurfaceView(ctx).apply { isFocusable = false; isFocusableInTouchMode = false; visibility = View.GONE }
             val st = SubtitleView(ctx).apply {
                 isFocusable = false; isFocusableInTouchMode = false; visibility = View.GONE
-                // fixed style: white text on a ~60% black box, no window, default size, embedded styles kept
-                setStyle(CaptionStyleCompat(Color.WHITE, 0x99000000.toInt(), Color.TRANSPARENT,
-                    CaptionStyleCompat.EDGE_TYPE_NONE, Color.TRANSPARENT, null))
-                setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION)
                 setApplyEmbeddedStyles(true); setApplyEmbeddedFontSizes(true)
             }
+            subStyle(st, null) // 1.5: today's look until an open says otherwise (per open: subStyle)
             root.addView(sv, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             root.addOnLayoutChangeListener(rootLayout)
             root.addView(st, 1, FrameLayout.LayoutParams(-1, -1))
@@ -313,10 +343,7 @@ class NativePlayer(
             }, { if (!gotData) gotData = true })
         }
         // 0.8.2: sizes per RAM class (NpBuf): Sony/onn 45/60 s 64 MB, Fire / lowRam 20/30 s 48 MB
-        buf = (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.let { am ->
-            val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-            NpBuf.plan(mi.totalMem, am.isLowRamDevice)
-        } ?: NpBuf.LO
+        buf = mem()?.let { (am, mi) -> NpBuf.plan(mi.totalMem, am.isLowRamDevice) } ?: NpBuf.LO
         val lc = NpLoadControl(buf).also { this.lc = it } // 0.9.0: VOD sizes as before, live sizes per item
         val rf = NpRenderers(ctx, fx) { f -> NpCore.forcePcm(pcmLatch, fxWant, ptOffNow, NpAudio.decodable(f)) }
         val p = ExoPlayer.Builder(ctx, rf.setEnableDecoderFallback(true))
@@ -329,6 +356,16 @@ class NativePlayer(
         p.addAnalyticsListener(analytics)
         player = p
         return p
+    }
+
+    /** 1.5: subtitle size + box (NpSub); sub null / missing fields = today's look. Cheap: no relayout when unchanged. */
+    private var lastSub: NpSub.Sub? = NpSub.Sub("?", true)
+    private fun subStyle(st: SubtitleView, sub: NpSub.Sub?) {
+        if (sub == lastSub) return
+        lastSub = sub
+        val y = NpSub.style(sub?.bg)
+        st.setStyle(CaptionStyleCompat(y.fg, y.bg, y.window, y.edge, y.edgeColor, null))
+        st.setFractionalTextSize(NpSub.fraction(sub?.size))
     }
 
     fun open(c: NpCore.Cmd.Open, base: String, token: String?) {
@@ -359,7 +396,9 @@ class NativePlayer(
         audioLog.open(c.id, SystemClock.elapsedRealtime())
         aspect = c.aspect; applyAspect() // last video size kept until the new one comes (no jump before the first frame)
         fx.dsp.wantPreset = c.night; fx.dsp.wantMs = c.avMs
-        fxWant = c.night != "off" || c.avMs > 0; pcmLatch = fxWant; ptOffNow = ptOff(); repcm = false
+        fxWant = c.night != "off" || c.avMs > 0; pcmLatch = fxWant; repcm = false
+        ptOffNow = NpCore.ptOffFor(c.pt, cfgPt(), ptOff()) // 1.5: open > server cfg > local
+        subs?.let { subStyle(it, c.sub) }
         web.setBackgroundColor(Color.TRANSPARENT)
         surface?.visibility = View.VISIBLE; subs?.visibility = View.VISIBLE; subs?.setCues(emptyList())
         val b = MediaItem.Builder().setUri(url)
@@ -378,7 +417,8 @@ class NativePlayer(
             .build()
         if (c.live) p.setMediaItem(b.build()) else p.setMediaItem(b.build(), c.startMs)
         // 0.8.4: mode change first (HDMI blank), buffering runs meanwhile; play after the TV switched or 3 s
-        val set = NpAfr.setting(afrSet())
+        val set = NpCore.afrFor(c.afr, cfgAfr(), afrSet()) // 1.5: open > server cfg > local
+        afrSetNow = set
         afrOn = NpAfr.on(set, c.live); afrFps = c.fps; hold = false; holdPlay = true
         p.videoChangeFrameRateStrategy = if (afrOn) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
         afrLate = afrOn && c.fps == null
@@ -415,7 +455,7 @@ class NativePlayer(
     private fun afrDecide() {
         val p = player ?: return
         val was = p.playWhenReady
-        afrStart(afrFps, NpAfr.setting(afrSet()))
+        afrStart(afrFps, afrSetNow)
         if (hold) { holdPlay = was; p.playWhenReady = false }
     }
 
@@ -468,6 +508,7 @@ class NativePlayer(
 
     fun run(c: NpCore.Cmd) {
         if (c is NpCore.Cmd.Rect) { rect(c); return }
+        if (c is NpCore.Cmd.Warm) { warm(); return } // 1.5: no player needed first
         val p = player ?: return
         if (!active && c !is NpCore.Cmd.Stop) return
         when (c) {
@@ -632,7 +673,8 @@ class NativePlayer(
         if (if (on) stats.waiting(now, seeking) else stats.resumed(now, hard)) sendStats()
     }
 
-    private fun sendStats() = emit(NpEv.stats(id, stats.n, stats.stalledMs(SystemClock.elapsedRealtime()), stats.ff, buf.cls, audioLog.statsJson()))
+    private fun sendStats() = emit(NpEv.stats(id, stats.n, stats.stalledMs(SystemClock.elapsedRealtime()), stats.ff, buf.cls,
+        audioLog.statsJson(), zap.statsJson(), live)) // 1.5: zap timeline + live for the first-frame metric
 
     /** 0.9.4: first 3 audio errors per play to logcat (tag ZappAudio, class + code only) and a `stats` event; then quiet. */
     private fun audioErrOut(what: String, e: Exception, code: Int?, pos: Long) {

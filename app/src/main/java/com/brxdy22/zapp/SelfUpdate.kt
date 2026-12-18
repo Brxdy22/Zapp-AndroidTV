@@ -1,6 +1,5 @@
 package com.brxdy22.zapp
 
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -55,11 +54,6 @@ object SelfUpdate {
     private const val P_REP = "su_rep"               // last once-only state reported (state:code:run)
     private const val P_PLAY = "su_play"             // the activity's "something plays" flag + when written
     private const val P_PLAY_AT = "su_play_at"
-    /** 1.1/1.2 prefs that 1.3 no longer uses (removed once at start). */
-    private val LEGACY = listOf("su_held_code", "su_held_sha", "su_conf_code", "su_conf_run", "su_conf_at", "su_follow_key",
-        "su_follow_n", "upd_on", "upd_at", "upd_new")
-    private const val OLD_CHANNEL = "zapp_update"    // 1.2 confirm notification
-    private const val OLD_NOTE_ID = 4711
     const val ACTION_RESULT = "com.brxdy22.zapp.SELF_UPDATE_RESULT"
 
     /** What the activity offers: idle state and its main-thread handler. */
@@ -566,21 +560,6 @@ object SelfUpdate {
         try { ctx.startActivity(i) } catch (e: Exception) { failed(ctx, "confirm screen: ${e.javaClass.simpleName}") }
     }
 
-    /**
-     * 1.3 once per app start, boot and package replace: cancel the 1.2 periodic update poll and its follow-up, drop the
-     * 1.2 confirm notification + channel and unused prefs. Blocking-safe, best effort.
-     */
-    fun cleanupLegacy(ctx: Context) {
-        val app = ctx.applicationContext
-        try { val wm = WorkManager.getInstance(app); SelfUpdateCore.OLD_WORK.forEach { wm.cancelUniqueWork(it) } } catch (_: Throwable) {}
-        try {
-            val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(OLD_NOTE_ID)
-            if (Build.VERSION.SDK_INT >= 26) nm.deleteNotificationChannel(OLD_CHANNEL)
-        } catch (_: Throwable) {}
-        try { val p = prefs(app); if (LEGACY.any { p.contains(it) }) p.edit().apply { LEGACY.forEach { remove(it) } }.apply() } catch (_: Throwable) {}
-    }
-
     /** After a check-in /me (boot / replace): an approved request -> one-time run. No request = nothing planned. */
     private fun afterCheckin(app: Context) {
         val o = offer(app) ?: return
@@ -648,13 +627,12 @@ class InstallReceiver : BroadcastReceiver() {
 /**
  * MY_PACKAGE_REPLACED (any installer: our own, adb, a store) and BOOT_COMPLETED, system only: check in with the
  * paired Zapp server so Settings > Devices shows the running version without opening the app (1.1.2). 1.3: also
- * cancels the 1.2 periodic update job, and starts a one-time run when /me says an update is requested AND approved.
+ * starts a one-time run when /me says an update is requested AND approved. 1.5: 1.2 legacy cleanup removed.
  */
 class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent) {
         if (!SelfUpdateCore.checkinAction(i.action)) return
         val r = goAsync()
-        SelfUpdate.cleanupLegacy(ctx.applicationContext)
         SelfUpdate.checkin(ctx.applicationContext) { r.finish() }
     }
 }

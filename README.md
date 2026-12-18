@@ -1,9 +1,9 @@
 # Zapp-AndroidTV
 
 The Android TV and Fire TV app for **Zapp**, the self-hosted IPTV player for Dispatcharr.
-Server repo: [Zapp server](https://github.com/Brxdy22/zapp).
+Server repo: [Zapp server](https://github.com/Brxdy22/Zapp-Server).
 
-Version 1.4. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Version 1.5. Author: Brxdy22. MIT licence ([LICENSE](LICENSE)). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 Version history: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it is
@@ -14,9 +14,9 @@ Version history: [CHANGELOG.md](CHANGELOG.md).
 - **A native Media3 (ExoPlayer) player as the main player.** Live TV and VOD play in a native player under a
   see-through WebView, so the Zapp controls stay on top. It handles HLS, audio and subtitle tracks, Dolby / DTS
   passthrough, night mode, A/V delay, frame-rate match, HDR / Dolby Vision output and picture shape.
-- **The web player as fallback.** Choose *Web* per device in the TV app settings, or let the app fall back on its
-  own: a channel that fails in the native player falls back to the web player for that session, and after 3 engine
-  or device faults in 24 hours Native turns itself off on that TV.
+- **The web player as fallback.** Choose *Web* for all TVs or one TV in Zapp (Settings > TVs), or let the app fall
+  back on its own: a channel that fails in the native player falls back to the web player for that session, and
+  after 3 engine or device faults in 24 hours Native turns itself off on that TV until those faults are 24 hours old.
 - **Sign-in by pairing.** No keyboard, no Dispatcharr password on the TV. The TV shows a code and a QR code; you
   approve it in the Zapp web app. Each TV gets its own token that you can revoke.
 - **Launcher rows.** Continue watching (Watch Next), Zapp favourites and the server's home rows on the TV home
@@ -48,12 +48,13 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.4.apk` from the [1.4 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.4) of this repo
+Get `zapp-tv-1.5.apk` from the [1.5 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.5) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
-(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/zapp)); updates from Zapp
+(see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/Zapp-Server)); updates from Zapp
 (started in the Zapp web app) need Zapp server 1.1 or later. The seamless mini player (1.4: the native picture
 moves into the web mini player and back without restarting) needs Zapp server 1.2 or later; older servers keep
-full-screen playback.
+full-screen playback. Player, passthrough, frame-rate match and subtitle look set in Zapp (1.5) need Zapp server
+1.3 or later; with an older server the TV keeps its last local choices.
 
 ### With adb (any Android TV or Fire TV)
 
@@ -62,7 +63,7 @@ full-screen playback.
 2. From a computer on the same network:
 
        adb connect <tv-address>:5555
-       adb install -r zapp-tv-1.4.apk
+       adb install -r zapp-tv-1.5.apk
        adb shell am start -n com.brxdy22.zapp/.MainActivity --es url https://zapp.example.com
 
    Accept the debugging prompt on the TV the first time. The `url` extra is optional: the TV asks
@@ -137,7 +138,7 @@ launchers do not show app channels at all.
 |---|---|
 | D-pad, OK | Move and select. Hold OK on a title or channel for its menu (play, details, watched, favourite). |
 | Back | One step back (close a menu, leave full screen, previous page). |
-| Hold Back (about half a second) | Menu: Exit Zapp, TV app settings, Cancel. |
+| Hold Back (about half a second) | Menu: Exit Zapp, Reload, Cancel; plus Server & pairing when no Zapp page is loaded (error, pairing or first start). |
 | Up / Down, CH+ / CH- | Change channel while watching live. Number keys jump to a channel. |
 | Play/Pause, Play, Pause | Play and pause. |
 | Fast forward, Rewind | Skip forward and back. |
@@ -148,14 +149,13 @@ The screen stays on only while something plays; when idle the TV may sleep as us
 
 ## TV app settings (per device)
 
-Open them with **hold Back > TV app settings**. They are stored on that TV only.
+Since 1.5 the TV keeps only **Server & pairing**: open it with **hold Back > Server & pairing** (shown when no Zapp
+page is loaded, e.g. on the error or pairing screen). It holds the Zapp server address (changing it signs the TV
+out) and **Unpair this TV** (paired TVs only, asks first).
 
-| Setting | Choices | Notes |
-|---|---|---|
-| Zapp server address | https hostname | Changing it signs the TV out. |
-| Player | **Native (recommended)** / Web | Native needs an https hostname. If Native turned itself off after 3 faults in 24 h, the note says so; choose Native again to reset. |
-| Audio passthrough (native player) | **Auto** / Off (decode) | Auto sends Dolby / DTS to the TV or soundbar; night mode and A/V delay switch to decoded sound when the TV can decode the codec. |
-| Frame-rate match (native player) | Off / **VOD only** / VOD + live | Switches the TV to the film's frame rate at the same resolution; the screen may go black for a moment. Needs the TV's own *Match content frame rate* setting not set to *Never* (Android 12+). |
+Player (Native / Web), audio passthrough, frame-rate match and the subtitle look are set in the Zapp web app:
+**Settings > TVs** (all TVs, with a per-TV override). The TV picks them up within a few minutes or at its next
+start. With an older Zapp server (before 1.3) the TV keeps its last local choices.
 
 Web app settings (theme, language, guide, profile) live in the Zapp web app as usual.
 
@@ -213,15 +213,15 @@ from them on its own (Zapp Settings > TV app), so keep the names exact:
 
 The release notes end with a `versionCode: <code>` line as a fallback. Make the two small files with:
 
-    cd dist && sha256sum zapp-tv-1.4.apk > zapp-tv-1.4.apk.sha256
-    printf '{"versionName": "%s", "versionCode": %s}\n' 1.4 37 > zapp-tv-1.4.json
+    cd dist && sha256sum zapp-tv-1.5.apk > zapp-tv-1.5.apk.sha256
+    printf '{"versionName": "%s", "versionCode": %s}\n' 1.5 38 > zapp-tv-1.5.json
 
 ## Troubleshooting
 
 - **Plays with the web player, or no home rows.** The server address is http, an IP address or `localhost`. Use
-  the https hostname. Also check *Player* in the TV app settings.
+  the https hostname. Also check *Player* in Zapp Settings > TVs.
 - **"Native was turned off after 3 failures in 24 h".** The native player hit engine or device faults on this TV.
-  Stream and network errors do not count. Choose *Native* again in the TV app settings to reset it.
+  Stream and network errors do not count. It turns back on by itself once those faults are 24 hours old.
 - **Back on the pairing screen.** The TV was revoked in Settings > Devices, or the server address changed. Pair
   again.
 - **"No connection" / server error screen.** Check the server and the reverse proxy, then press OK to retry. After

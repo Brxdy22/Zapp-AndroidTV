@@ -276,7 +276,7 @@ class NpCoreTest {
         assertNull(NpCore.resumeBody(r, -5, 5_400_000))
         assertNull(NpCore.resumeBody(r, 92_000, 90_000))         // pos > dur
         assertNull(NpCore.resumeBody(r, 100, 300))               // dur rounds to 0
-        assertEquals(9, NpCore.VER) // 0.8.4
+        assertEquals(10, NpCore.VER) // 0.8.4
     }
 
     // --- 0.8.2: native default, buffer class, stall stats
@@ -345,7 +345,7 @@ class NpCoreTest {
         assertEquals(Cmd.AvDelay(500), NpCore.parse("""{"cmd":"avdelay","ms":1e6}"""))
         assertEquals(Cmd.AvDelay(0), NpCore.parse("""{"cmd":"avdelay","ms":-1}"""))
         assertEquals(Cmd.Bad("avdelay_ms"), NpCore.parse("""{"cmd":"avdelay","ms":"x"}"""))
-        assertEquals(9, NpCore.VER)
+        assertEquals(10, NpCore.VER)
     }
 
     @Test fun fxAndPassthroughRule() {
@@ -368,7 +368,7 @@ class NpCoreTest {
         assertEquals(23.976f, o(""","fps":23.976""")); assertEquals(25f, o(""","fps":25"""))
         assertNull(o("")); assertNull(o(""","fps":null""")); assertNull(o(""","fps":"24"""")); assertNull(o(""","fps":0"""))
         assertNull(o(""","fps":1""")); assertNull(o(""","fps":-24""")); assertNull(o(""","fps":240"""))
-        assertEquals(9, NpCore.VER)
+        assertEquals(10, NpCore.VER)
         assertEquals(""" "fx":"","afr":"switched:23.976","hout":""}""".trim(),
             NpEv.mode(1, 23.976f, "sdr", "pcm", "", "", "", "", "", "switched:23.976").substringAfter(",\"adec\":\"\","))
     }
@@ -392,7 +392,7 @@ class NpCoreTest {
         assertEquals("tonemap", NpCore.hdrOut("hdr10", "", false, onn, "sdr"))  // Android 14 forced SDR output
         assertEquals("hdr10", NpCore.hdrOut("dv", "", true, sony, "hdr10"))     // forced HDR10: DV converted
         assertEquals("sdr", NpCore.hdrOut("sdr", "", false, sony, "sdr"))
-        assertEquals(9, NpCore.VER)
+        assertEquals(10, NpCore.VER)
         assertEquals(""" "fx":"","afr":"","hout":"tonemap"}""".trim(),
             NpEv.mode(1, 24f, "dv", "pcm", "", "", "", "", "", "", "tonemap").substringAfter(",\"adec\":\"\","))
     }
@@ -409,7 +409,7 @@ class NpCoreTest {
         assertEquals(12000L, m(""","latencyMax":12000""")); assertEquals(18000L, m(""","latencyMax":18000.9"""))
         assertEquals(30000L, NpCore.latencyMax(30000, null)); assertNull(NpCore.latencyMax(Double.NaN, null))
         assertTrue(NpCore.parse("""{"cmd":"live"}""") === Cmd.Live)
-        assertEquals(9, NpCore.VER)
+        assertEquals(10, NpCore.VER)
     }
 
     @Test fun posEdge() {
