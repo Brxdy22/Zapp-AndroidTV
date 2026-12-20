@@ -499,7 +499,11 @@ class NpCoreTest {
         // stuck again within 60 s -> FAIL
         var a = NpStuck.Act.NONE
         while (a == NpStuck.Act.NONE) { t += 2_000; a = w.check(t, 71_086, true) }
-        assertEquals(NpStuck.Act.FAIL, a); assertTrue(t <= 20_000 + NpStuck.STUCK_MS)
+        assertEquals(NpStuck.Act.NEXT, a); assertTrue(t <= 20_000 + NpStuck.STUCK_MS)
+        // 1.6: stuck again after the next-source try -> FAIL
+        a = NpStuck.Act.NONE
+        while (a == NpStuck.Act.NONE) { t += 2_000; a = w.check(t, 71_086, true) }
+        assertEquals(NpStuck.Act.FAIL, a)
         // paused / not watched: clock restarts; tiny jitter is not progress, 500 ms is
         w.open(); assertEquals(NpStuck.Act.NONE, w.check(0, 1_000, true))
         assertEquals(NpStuck.Act.NONE, w.check(14_000, 1_000, false))
@@ -545,5 +549,28 @@ class NpCoreTest {
         assertEquals(850L, JSONObject(z.json()).getLong("ff"))
         z.open(5_000, false); z.decoder(5_200); z.frame(4_000) // clock never negative
         assertEquals("""{"keep":false,"pl":-1,"seg":-1,"vinit":200,"ready":-1,"ff":0}""", z.json())
+    }
+
+    @Test fun serverErr() {
+        val d = NpServerErr.parse("{\"error\":\"provider error\",\"code\":\"provider_down\",\"message\":\"Provider is down\"}")!!
+        assertEquals("provider_down", d.code); assertEquals("Provider is down", d.message); assertFalse(d.ask)
+        val t = NpServerErr.parse("{\"code\":\"provider_down\",\"message\":\"m\",\"hint\":{\"code\":\"try_another\",\"sources\":[]}}")!!
+        assertEquals("try_another", t.code); assertTrue(t.ask)
+        assertNull(NpServerErr.parse("")); assertNull(NpServerErr.parse("<html>")); assertNull(NpServerErr.parse("{\"reason\":\"busy\"}"))
+        assertFalse(NpFails.counts("provider_down", "", false, false))
+        assertTrue(NpEv.error(1, "try_another", 502, "{}", true, false, "", "hi", true).contains("\"ask\":true"))
+        assertFalse(NpEv.error(1, "http", 502, "{}", true, false, "").contains("msg"))
+    }
+
+    @Test fun adaptBuffer() {
+        val a = NpAdapt.forCls("lo")
+        assertEquals(0L, a.extraMs); assertEquals(NpBuf.LIVE_LO, a.plan(NpBuf.LIVE_LO))
+        a.onStall(0); assertEquals(3_000L, a.extraMs)
+        assertEquals(13_000, a.plan(NpBuf.LIVE_LO).minMs); assertEquals(NpBuf.LIVE_LO.bytes, a.plan(NpBuf.LIVE_LO).bytes)
+        repeat(5) { a.onStall(1) }; assertEquals(NpAdapt.CAP_LO, a.extraMs) // capped
+        val h = NpAdapt.forCls("hi"); repeat(9) { h.onStall(0) }; assertEquals(NpAdapt.CAP_HI, h.extraMs)
+        // decay: one step per stable stretch
+        a.onStable(1 + NpAdapt.DECAY_EVERY_MS - 1); assertEquals(NpAdapt.CAP_LO, a.extraMs)
+        a.onStable(1 + NpAdapt.DECAY_EVERY_MS); assertEquals(NpAdapt.CAP_LO - NpAdapt.STEP_MS, a.extraMs)
     }
 }

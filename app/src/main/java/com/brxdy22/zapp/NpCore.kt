@@ -354,7 +354,7 @@ object NpFails {
     }
 
     /** Our codes that are never the engine's fault (server / network / stream / recovery). */
-    private val SRC_CODES = setOf("http", "network", "source", "parse", "origin", "disabled", "behind_live", "stuck")
+    private val SRC_CODES = setOf("http", "network", "source", "parse", "origin", "disabled", "behind_live", "stuck", "provider_down", "try_another")
     /** Our codes that are engine / device faults when nothing else says otherwise. */
     private val ENGINE_CODES = setOf("decoder", "unsupported", "audio", "unknown")
     /** DRM answers that come from the content / licence server, not the device. */
@@ -386,9 +386,10 @@ object NpEv {
 
     fun ready(id: Long, dur: Long, live: Boolean) = "{\"ev\":\"ready\",\"id\":$id,\"dur\":$dur,\"live\":$live}"
 
-    fun error(id: Long, code: String, http: Int, body: String, first: Boolean, off: Boolean, name: String) =
+    fun error(id: Long, code: String, http: Int, body: String, first: Boolean, off: Boolean, name: String, msg: String = "", ask: Boolean = false) =
         "{\"ev\":\"error\",\"id\":$id,\"code\":${q(code)},\"http\":$http,\"body\":${q(body.take(500))}," +
-            "\"first\":$first,\"off\":$off,\"name\":${q(name.take(80))}}"
+            "\"first\":$first,\"off\":$off,\"name\":${q(name.take(80))}" +
+            (if (msg.isEmpty()) "" else ",\"msg\":${q(msg.take(200))}") + (if (ask) ",\"ask\":true" else "") + "}"
 
     fun size(id: Long, w: Int, h: Int, par: Float) = "{\"ev\":\"size\",\"id\":$id,\"w\":$w,\"h\":$h,\"par\":${f3(par)}}"
 
@@ -604,7 +605,7 @@ class NpStats {
  * `stuck`: the web reopens native, then uses the web player). A healthy stream moves every check: never acts.
  */
 class NpStuck {
-    enum class Act { NONE, RECOVER, FAIL }
+    enum class Act { NONE, RECOVER, NEXT, FAIL } // 1.6: NEXT = one more server-side next-source try before FAIL
     companion object {
         const val EVERY_MS = 2_000L
         const val STUCK_MS = 15_000L
@@ -614,9 +615,10 @@ class NpStuck {
     private var markPos = -1L
     private var markAt = 0L
     private var recAt = -1L
+    private var nextTried = false
 
     /** New play: forget everything. */
-    fun open() { markPos = -1; markAt = 0; recAt = -1 }
+    fun open() { markPos = -1; markAt = 0; recAt = -1; nextTried = false }
     /** Seek / live / paused / not watched: start the clock again from here. */
     fun reset(now: Long, pos: Long) { markPos = pos; markAt = now }
 
@@ -625,8 +627,11 @@ class NpStuck {
         if (!watch || markPos < 0 || pos < 0 || kotlin.math.abs(pos - markPos) >= MOVE_MS) { reset(now, pos); return Act.NONE }
         if (now - markAt < STUCK_MS) return Act.NONE
         reset(now, pos)
-        if (recAt >= 0 && now - recAt < RETRY_GAP) return Act.FAIL
-        recAt = now; return Act.RECOVER
+        val again = recAt >= 0 && now - recAt < RETRY_GAP
+        recAt = now
+        if (!again) return Act.RECOVER
+        if (!nextTried) { nextTried = true; return Act.NEXT } // 1.6: 2nd stuck in 60 s: ask for the next source first
+        return Act.FAIL
     }
 }
 
@@ -724,4 +729,50 @@ object NpWarm {
         cls == "hi" && !lowRam && !lowMemory && availMem >= MIN_AVAIL
 
     fun dropOnTrim(level: Int): Boolean = level >= TRIM_DROP
+}
+
+/**
+ * 1.6: server answers on a failed start (TV_CONTRACT). Body `{"code":"provider_down"|...,"message":..,"hint":{"code":"try_another"}}`:
+ * [code] = "provider_down" / "try_another" (hint present) or null; [message] = server text for the user; [ask] = true when
+ * the user hand-picked a source that failed: the web must ASK "Try another source?" (never switch silently).
+ */
+object NpServerErr {
+    data class Info(val code: String, val message: String, val ask: Boolean)
+    fun parse(body: String?): Info? {
+        if (body.isNullOrBlank() || body[0] != '{') return null
+        return try {
+            val o = JSONObject(body)
+            val hint = o.optJSONObject("hint")?.optString("code") == "try_another"
+            val c = o.optString("code")
+            if (c != "provider_down" && !hint) null
+            else Info(if (hint) "try_another" else c, o.optString("message", ""), hint)
+        } catch (_: Exception) { null }
+    }
+}
+
+/**
+ * 1.6 adaptive live buffer. Each stall (not start-up) adds [STEP_MS] of extra live offset / buffer, up to the RAM
+ * class cap; [DECAY_EVERY_MS] of stable play takes one step back. Start stays fast: extra 0 until a stall. Pure.
+ */
+class NpAdapt(private val cap: Long) {
+    companion object {
+        const val STEP_MS = 3_000L
+        const val DECAY_EVERY_MS = 180_000L
+        const val CAP_HI = 12_000L // >= 1.7 GB
+        const val CAP_LO = 6_000L  // 1.3 GB Fire / lowRam: bytes cap (16 MB) stays, so time stays small
+        fun forCls(cls: String) = NpAdapt(if (cls == "hi") CAP_HI else CAP_LO)
+    }
+    @Volatile var extraMs = 0L; private set
+    private var okAt = 0L // start of the current stable stretch (0 = none)
+    fun onStall(now: Long) { extraMs = minOf(cap, extraMs + STEP_MS); okAt = now }
+    /** Call on every playing tick; false stall-free time decays. */
+    fun onStable(now: Long) {
+        if (extraMs == 0L) return
+        if (okAt == 0L) { okAt = now; return }
+        if (now - okAt >= DECAY_EVERY_MS) { extraMs = maxOf(0L, extraMs - STEP_MS); okAt = now }
+    }
+    fun open(now: Long) { okAt = if (extraMs > 0) now else 0 }
+    /** Live plan with the extra time added to min / max / start (bytes cap unchanged). */
+    fun plan(p: NpBuf.Plan): NpBuf.Plan = if (extraMs == 0L) p else
+        p.copy(minMs = p.minMs + extraMs.toInt(), maxMs = p.maxMs + extraMs.toInt(), playMs = p.playMs + (extraMs / 3).toInt())
 }

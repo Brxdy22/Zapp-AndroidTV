@@ -93,7 +93,9 @@ class NpLoadControl(private val vod: NpBuf.Plan) : LoadControl {
         .setTargetBufferBytes(vod.bytes)
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()
-    private val livePlan = NpBuf.forItem(vod, true)
+    private val baseLive = NpBuf.forItem(vod, true)
+    @Volatile var adapt: NpAdapt? = null // 1.6: extra live buffer after stalls
+    private val livePlan get() = adapt?.plan(baseLive) ?: baseLive
     @Volatile var live = false
     @Volatile private var alloc: Allocator? = null
     private var loading = false // live isLoading (playback thread only)
@@ -192,6 +194,7 @@ class NativePlayer(
     private var adec = ""
     // 0.8.2: buffer size per RAM class (chosen once per player) + per-play stall metrics (`stats` event)
     private var buf = NpBuf.LO
+    private var adaptive: NpAdapt? = null // 1.6: lives with the player (kept across opens, decays when stable)
     private val stats = NpStats()
     // 0.8.3: night + A/V delay on PCM; passthrough refused when they need PCM (see NpCore.forcePcm)
     private val fx = NpFx()
@@ -283,7 +286,7 @@ class NativePlayer(
     }
 
     private val tick = object : Runnable {
-        override fun run() { pos(); if (player?.isPlaying == true) ui.postDelayed(this, 500) }
+        override fun run() { pos(); if (live) adaptive?.onStable(SystemClock.elapsedRealtime()); if (player?.isPlaying == true) ui.postDelayed(this, 500) }
     }
     // 1.5: hi class keeps the stopped player warm (no media) instead of the 60 s idle release (NpWarm)
     private val idleRelease = Runnable { if (!warmOk()) release() }
@@ -344,7 +347,8 @@ class NativePlayer(
         }
         // 0.8.2: sizes per RAM class (NpBuf): Sony/onn 45/60 s 64 MB, Fire / lowRam 20/30 s 48 MB
         buf = mem()?.let { (am, mi) -> NpBuf.plan(mi.totalMem, am.isLowRamDevice) } ?: NpBuf.LO
-        val lc = NpLoadControl(buf).also { this.lc = it } // 0.9.0: VOD sizes as before, live sizes per item
+        if (adaptive == null) adaptive = NpAdapt.forCls(buf.cls)
+        val lc = NpLoadControl(buf).also { this.lc = it; it.adapt = adaptive } // 0.9.0: VOD sizes as before, live sizes per item
         val rf = NpRenderers(ctx, fx) { f -> NpCore.forcePcm(pcmLatch, fxWant, ptOffNow, NpAudio.decodable(f)) }
         val p = ExoPlayer.Builder(ctx, rf.setEnableDecoderFallback(true))
             .setLoadControl(lc)
@@ -406,8 +410,9 @@ class NativePlayer(
         if (c.live) {
             // 0.9.0: speed fixed 1.0 (no catch-up, like hls.js maxLiveSyncPlaybackRate 1); target / max offset from open
             val lb = MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f)
-            c.latencyMs?.let { lb.setTargetOffsetMs(it) }
-            c.latencyMaxMs?.let { lb.setMaxOffsetMs(it) }
+            val ex = adaptive?.extraMs ?: 0L // 1.6: grown after stalls, 0 when stable (start stays fast)
+            c.latencyMs?.let { lb.setTargetOffsetMs(it + ex) }
+            c.latencyMaxMs?.let { lb.setMaxOffsetMs(it + ex) }
             b.setLiveConfiguration(lb.build())
         }
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
@@ -611,15 +616,21 @@ class NativePlayer(
         when (stuck.check(now, p.currentPosition, watch)) {
             NpStuck.Act.NONE -> {}
             NpStuck.Act.RECOVER -> { stuckAt = now; liveRestart(false) }
+            // 1.6: 2nd stuck in 60 s: no client next-stream call exists for live (TV_CONTRACT: server side only), so one
+            // more re-prepare from the live point (the server has had 30+ s to switch source) + bigger buffer, then FAIL
+            NpStuck.Act.NEXT -> { stuckAt = now; adaptive?.onStall(now); liveRestart(false) }
             NpStuck.Act.FAIL -> { lastErr = "stuck"; fail("stuck", 0, "", false, "STUCK") }
         }
     }
 
     /** Error to the web, player stopped + hidden, kept warm 60 s. Engine failures count for the 3-in-24 h auto-off. */
-    private fun fail(code: String, http: Int, body: String, first: Boolean, name: String, io: Boolean = false) {
+    private fun fail(code0: String, http: Int, body: String, first: Boolean, name: String, io: Boolean = false) {
+        // 1.6: server answered provider_down / try_another: pass its message, ask-flag (web asks the user first)
+        val se = NpServerErr.parse(body)
+        val code = se?.code ?: code0
         // 0.9.3: source / server side faults (IO, http, parse, no data on this item) never count (NpFails.counts)
         val off = NpFails.counts(code, name, io, srcBad || !gotData) && failed(code)
-        emit(NpEv.error(id, code, http, body, first, off, name))
+        emit(NpEv.error(id, code, http, body, first, off, name, se?.message.orEmpty(), se?.ask == true))
         ui.removeCallbacks(tick); ui.removeCallbacks(stuckCheck)
         player?.let { it.stop(); it.clearMediaItems() }
         hide()
@@ -670,7 +681,10 @@ class NativePlayer(
     /** Stall start (true) / end (false; [hard] = pause / seek / stop, not READY): `stats` only when the web should hear it. */
     private fun stall(on: Boolean, hard: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (if (on) stats.waiting(now, seeking) else stats.resumed(now, hard)) sendStats()
+        if (if (on) stats.waiting(now, seeking) else stats.resumed(now, hard)) {
+            if (on && live) adaptive?.onStall(now) // 1.6: bigger live buffer / offset (next open + load control now)
+            sendStats()
+        }
     }
 
     private fun sendStats() = emit(NpEv.stats(id, stats.n, stats.stalledMs(SystemClock.elapsedRealtime()), stats.ff, buf.cls,
