@@ -605,7 +605,7 @@ class NpStats {
  * `stuck`: the web reopens native, then uses the web player). A healthy stream moves every check: never acts.
  */
 class NpStuck {
-    enum class Act { NONE, RECOVER, NEXT, FAIL } // 1.6: NEXT = one more server-side next-source try before FAIL
+    enum class Act { NONE, RECOVER, NEXT, FAIL } // 1.5.1: NEXT = one more server-side next-source try before FAIL
     companion object {
         const val EVERY_MS = 2_000L
         const val STUCK_MS = 15_000L
@@ -630,7 +630,7 @@ class NpStuck {
         val again = recAt >= 0 && now - recAt < RETRY_GAP
         recAt = now
         if (!again) return Act.RECOVER
-        if (!nextTried) { nextTried = true; return Act.NEXT } // 1.6: 2nd stuck in 60 s: ask for the next source first
+        if (!nextTried) { nextTried = true; return Act.NEXT } // 1.5.1: 2nd stuck in 60 s: ask for the next source first
         return Act.FAIL
     }
 }
@@ -732,7 +732,7 @@ object NpWarm {
 }
 
 /**
- * 1.6: server answers on a failed start (TV_CONTRACT). Body `{"code":"provider_down"|...,"message":..,"hint":{"code":"try_another"}}`:
+ * 1.5.1: server answers on a failed start (TV_CONTRACT). Body `{"code":"provider_down"|...,"message":..,"hint":{"code":"try_another"}}`:
  * [code] = "provider_down" / "try_another" (hint present) or null; [message] = server text for the user; [ask] = true when
  * the user hand-picked a source that failed: the web must ASK "Try another source?" (never switch silently).
  */
@@ -751,7 +751,7 @@ object NpServerErr {
 }
 
 /**
- * 1.6 adaptive live buffer. Each stall (not start-up) adds [STEP_MS] of extra live offset / buffer, up to the RAM
+ * 1.5.1 adaptive live buffer. Each stall (not start-up) adds [STEP_MS] of extra live offset / buffer, up to the RAM
  * class cap; [DECAY_EVERY_MS] of stable play takes one step back. Start stays fast: extra 0 until a stall. Pure.
  */
 class NpAdapt(private val cap: Long) {

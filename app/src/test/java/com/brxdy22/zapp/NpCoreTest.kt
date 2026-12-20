@@ -500,7 +500,7 @@ class NpCoreTest {
         var a = NpStuck.Act.NONE
         while (a == NpStuck.Act.NONE) { t += 2_000; a = w.check(t, 71_086, true) }
         assertEquals(NpStuck.Act.NEXT, a); assertTrue(t <= 20_000 + NpStuck.STUCK_MS)
-        // 1.6: stuck again after the next-source try -> FAIL
+        // 1.5.1: stuck again after the next-source try -> FAIL
         a = NpStuck.Act.NONE
         while (a == NpStuck.Act.NONE) { t += 2_000; a = w.check(t, 71_086, true) }
         assertEquals(NpStuck.Act.FAIL, a)

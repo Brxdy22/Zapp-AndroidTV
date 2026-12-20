@@ -3,7 +3,7 @@
 All notable changes to the Zapp Android TV app. Versions before 1.0 were test builds, not public releases.
 Each version needs a Zapp server of the same period; newer TV features stay off on older servers.
 
-## 1.6 (2026-12-20)
+## 1.5.1 (2026-12-20)
 - Live: a second stuck stream within 60 s gets one more restart from the live point before an error shows.
 - Live: after a stall the buffer and live offset grow (cap 6 s on 1.3 GB devices, 12 s on 1.7 GB+), then shrink after 3 stable minutes. Start stays fast.
 - Errors: server `provider_down` / `try_another` answers pass the server message to the page (`msg`, `ask`); never counted toward the 3-in-24 h native auto-off. versionCode 39.

@@ -48,7 +48,7 @@ Set `ZAPP_PUBLIC_URL` on the server to the same address so the pairing QR code p
 
 ## Install (sideload)
 
-Get `zapp-tv-1.5.apk` from the [1.5 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.5) of this repo
+Get `zapp-tv-1.5.1.apk` from the [1.5.1 release](https://github.com/Brxdy22/Zapp-AndroidTV/releases/tag/v1.5.1) of this repo
 (or the newest one on the [Releases page](https://github.com/Brxdy22/Zapp-AndroidTV/releases)), or build it yourself
 (see below). It needs Zapp server 1.0 or later ([Zapp server](https://github.com/Brxdy22/Zapp-Server)); updates from Zapp
 (started in the Zapp web app) need Zapp server 1.1 or later. The seamless mini player (1.4: the native picture

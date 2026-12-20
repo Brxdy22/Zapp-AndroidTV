@@ -14,7 +14,7 @@ android {
         minSdk = 24
         targetSdk = 34
         versionCode = 39
-        versionName = "1.6"
+        versionName = "1.5.1"
         val url = (project.findProperty("zappUrl") as String?) ?: "http://zapp.example.invalid"
         buildConfigField("String", "ZAPP_URL", "\"$url\"")
     }

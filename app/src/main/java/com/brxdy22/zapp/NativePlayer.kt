@@ -94,7 +94,7 @@ class NpLoadControl(private val vod: NpBuf.Plan) : LoadControl {
         .setPrioritizeTimeOverSizeThresholds(false)
         .build()
     private val baseLive = NpBuf.forItem(vod, true)
-    @Volatile var adapt: NpAdapt? = null // 1.6: extra live buffer after stalls
+    @Volatile var adapt: NpAdapt? = null // 1.5.1: extra live buffer after stalls
     private val livePlan get() = adapt?.plan(baseLive) ?: baseLive
     @Volatile var live = false
     @Volatile private var alloc: Allocator? = null
@@ -194,7 +194,7 @@ class NativePlayer(
     private var adec = ""
     // 0.8.2: buffer size per RAM class (chosen once per player) + per-play stall metrics (`stats` event)
     private var buf = NpBuf.LO
-    private var adaptive: NpAdapt? = null // 1.6: lives with the player (kept across opens, decays when stable)
+    private var adaptive: NpAdapt? = null // 1.5.1: lives with the player (kept across opens, decays when stable)
     private val stats = NpStats()
     // 0.8.3: night + A/V delay on PCM; passthrough refused when they need PCM (see NpCore.forcePcm)
     private val fx = NpFx()
@@ -410,7 +410,7 @@ class NativePlayer(
         if (c.live) {
             // 0.9.0: speed fixed 1.0 (no catch-up, like hls.js maxLiveSyncPlaybackRate 1); target / max offset from open
             val lb = MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f)
-            val ex = adaptive?.extraMs ?: 0L // 1.6: grown after stalls, 0 when stable (start stays fast)
+            val ex = adaptive?.extraMs ?: 0L // 1.5.1: grown after stalls, 0 when stable (start stays fast)
             c.latencyMs?.let { lb.setTargetOffsetMs(it + ex) }
             c.latencyMaxMs?.let { lb.setMaxOffsetMs(it + ex) }
             b.setLiveConfiguration(lb.build())
@@ -616,7 +616,7 @@ class NativePlayer(
         when (stuck.check(now, p.currentPosition, watch)) {
             NpStuck.Act.NONE -> {}
             NpStuck.Act.RECOVER -> { stuckAt = now; liveRestart(false) }
-            // 1.6: 2nd stuck in 60 s: no client next-stream call exists for live (TV_CONTRACT: server side only), so one
+            // 1.5.1: 2nd stuck in 60 s: no client next-stream call exists for live (TV_CONTRACT: server side only), so one
             // more re-prepare from the live point (the server has had 30+ s to switch source) + bigger buffer, then FAIL
             NpStuck.Act.NEXT -> { stuckAt = now; adaptive?.onStall(now); liveRestart(false) }
             NpStuck.Act.FAIL -> { lastErr = "stuck"; fail("stuck", 0, "", false, "STUCK") }
@@ -625,7 +625,7 @@ class NativePlayer(
 
     /** Error to the web, player stopped + hidden, kept warm 60 s. Engine failures count for the 3-in-24 h auto-off. */
     private fun fail(code0: String, http: Int, body: String, first: Boolean, name: String, io: Boolean = false) {
-        // 1.6: server answered provider_down / try_another: pass its message, ask-flag (web asks the user first)
+        // 1.5.1: server answered provider_down / try_another: pass its message, ask-flag (web asks the user first)
         val se = NpServerErr.parse(body)
         val code = se?.code ?: code0
         // 0.9.3: source / server side faults (IO, http, parse, no data on this item) never count (NpFails.counts)
@@ -682,7 +682,7 @@ class NativePlayer(
     private fun stall(on: Boolean, hard: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         if (if (on) stats.waiting(now, seeking) else stats.resumed(now, hard)) {
-            if (on && live) adaptive?.onStall(now) // 1.6: bigger live buffer / offset (next open + load control now)
+            if (on && live) adaptive?.onStall(now) // 1.5.1: bigger live buffer / offset (next open + load control now)
             sendStats()
         }
     }
